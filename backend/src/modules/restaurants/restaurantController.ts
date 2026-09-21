@@ -1,0 +1,520 @@
+import { Request, Response, NextFunction } from 'express';
+import { v4 as uuidv4 } from 'uuid';
+import { z } from 'zod';
+import { query, transaction } from '../../db/index.js';
+import { calculateDistanceKm, calculateEtaMinutes } from '../../services/locationService.js';
+import { validateOrderTransition, OrderStatus } from '../../utils/stateMachine.js';
+import { sendNotification } from '../../services/notificationService.js';
+import { logAuditEvent } from '../../services/auditService.js';
+
+const restaurantOnboardingSchema = z.object({
+  name: z.string().min(2),
+  description: z.string().optional(),
+  cuisineTypes: z.array(z.string()).min(1, 'Select at least one cuisine'),
+  imageUrl: z.string().url().optional(),
+  address: z.string().min(5),
+  city: z.string().min(2),
+  latitude: z.number(),
+  longitude: z.number(),
+  deliveryRadiusKm: z.number().min(1).max(30).default(10),
+  openingTime: z.string().default('09:00'),
+  closingTime: z.string().default('23:00'),
+  minOrderAmount: z.number().min(0).default(0),
+});
+
+const categorySchema = z.object({
+  name: z.string().min(2),
+  displayOrder: z.number().default(0),
+});
+
+const foodItemSchema = z.object({
+  categoryId: z.string().optional(),
+  name: z.string().min(2),
+  description: z.string().optional(),
+  price: z.number().min(1, 'Price must be greater than 0'),
+  isVeg: z.boolean().default(true),
+  isAvailable: z.boolean().default(true),
+  imageUrl: z.string().url().optional(),
+  preparationTimeMinutes: z.number().min(5).max(120).default(20),
+});
+
+// ================= CUSTOMER / PUBLIC DISCOVERY ================= //
+
+export async function discoverRestaurants(req: Request, res: Response, next: NextFunction) {
+  try {
+    const {
+      lat,
+      lng,
+      search,
+      cuisine,
+      vegOnly,
+      sortBy = 'rating', // 'rating' | 'distance' | 'delivery_time' | 'price'
+      maxPrice,
+    } = req.query;
+
+    const userLat = lat ? parseFloat(lat as string) : 12.9784; // Default to Bangalore Indiranagar if omitted
+    const userLng = lng ? parseFloat(lng as string) : 77.6408;
+
+    // Rule 3: Enforce orderability in query layer: is_approved = true
+    const result = await query(
+      `SELECT r.*,
+              (SELECT json_agg(json_build_object('id', fi.id, 'name', fi.name, 'price', fi.price, 'is_veg', fi.is_veg))
+               FROM food_items fi WHERE fi.restaurant_id = r.id AND fi.is_available = true) as sample_items
+       FROM restaurants r
+       WHERE r.is_approved = true
+       ORDER BY r.avg_rating DESC`
+    );
+
+    let restaurants = result.rows.map((r) => {
+      const distanceKm = calculateDistanceKm(r.latitude, r.longitude, userLat, userLng);
+      const isWithinRadius = distanceKm <= r.delivery_radius_km;
+      const isCurrentlyOrderable = r.is_approved && r.is_online && r.is_open && isWithinRadius;
+      const etaMinutes = calculateEtaMinutes(distanceKm, 20);
+
+      return {
+        ...r,
+        distanceKm,
+        isWithinRadius,
+        isCurrentlyOrderable,
+        etaMinutes,
+      };
+    });
+
+    // Filter by radius if strict, or show serviceable ones
+    // Search filtering
+    if (search) {
+      const q = (search as string).toLowerCase();
+      restaurants = restaurants.filter(
+        (r) =>
+          r.name.toLowerCase().includes(q) ||
+          r.description?.toLowerCase().includes(q) ||
+          r.cuisine_types.some((c: string) => c.toLowerCase().includes(q))
+      );
+    }
+
+    if (cuisine) {
+      const cQuery = (cuisine as string).toLowerCase();
+      restaurants = restaurants.filter((r) =>
+        r.cuisine_types.some((c: string) => c.toLowerCase() === cQuery)
+      );
+    }
+
+    // Sort
+    if (sortBy === 'distance') {
+      restaurants.sort((a, b) => a.distanceKm - b.distanceKm);
+    } else if (sortBy === 'delivery_time') {
+      restaurants.sort((a, b) => a.etaMinutes - b.etaMinutes);
+    } else if (sortBy === 'rating') {
+      restaurants.sort((a, b) => b.avg_rating - a.avg_rating);
+    }
+
+    res.json({
+      success: true,
+      userLocation: { latitude: userLat, longitude: userLng },
+      count: restaurants.length,
+      restaurants,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getRestaurantDetail(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const { lat, lng } = req.query;
+
+    const restRes = await query('SELECT * FROM restaurants WHERE id = $1', [id]);
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    const restaurant = restRes.rows[0];
+
+    // Distance and serviceability calculation
+    const userLat = lat ? parseFloat(lat as string) : restaurant.latitude;
+    const userLng = lng ? parseFloat(lng as string) : restaurant.longitude;
+    const distanceKm = calculateDistanceKm(restaurant.latitude, restaurant.longitude, userLat, userLng);
+    const isWithinRadius = distanceKm <= restaurant.delivery_radius_km;
+    const isCurrentlyOrderable = restaurant.is_approved && restaurant.is_online && restaurant.is_open && isWithinRadius;
+    const etaMinutes = calculateEtaMinutes(distanceKm, 20);
+
+    // Fetch categories and food items
+    const catRes = await query(
+      `SELECT * FROM categories WHERE restaurant_id = $1 AND is_active = true ORDER BY display_order ASC`,
+      [id]
+    );
+
+    const foodRes = await query(
+      `SELECT * FROM food_items WHERE restaurant_id = $1 ORDER BY is_available DESC, created_at ASC`,
+      [id]
+    );
+
+    // Fetch active coupons for this restaurant or platform-wide
+    const couponRes = await query(
+      `SELECT code, discount_type, discount_value, min_order_amount, max_discount_amount
+       FROM coupons
+       WHERE is_active = true AND (restaurant_id IS NULL OR restaurant_id = $1)
+       AND (valid_to IS NULL OR valid_to > NOW())`,
+      [id]
+    );
+
+    res.json({
+      success: true,
+      restaurant: {
+        ...restaurant,
+        distanceKm,
+        isWithinRadius,
+        isCurrentlyOrderable,
+        etaMinutes,
+      },
+      categories: catRes.rows,
+      menuItems: foodRes.rows,
+      offers: couponRes.rows,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ================= RESTAURANT OPERATOR DASHBOARD & MENU ================= //
+
+export async function getOperatorRestaurant(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await query(
+      `SELECT * FROM restaurants WHERE owner_id = $1`,
+      [req.user!.id]
+    );
+
+    if (result.rows.length === 0) {
+      res.json({ success: true, hasRestaurant: false, restaurant: null });
+      return;
+    }
+
+    res.json({ success: true, hasRestaurant: true, restaurant: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function onboardRestaurant(req: Request, res: Response, next: NextFunction) {
+  try {
+    const data = restaurantOnboardingSchema.parse(req.body);
+    const restId = 'rest-' + uuidv4().substring(0, 8);
+
+    await query(
+      `INSERT INTO restaurants (
+        id, owner_id, name, description, cuisine_types, image_url, address, city,
+        latitude, longitude, delivery_radius_km, is_approved, is_online, is_open,
+        opening_time, closing_time, min_order_amount
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, true, true, $12, $13, $14)`,
+      [
+        restId,
+        req.user!.id,
+        data.name,
+        data.description || null,
+        data.cuisineTypes,
+        data.imageUrl || 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=600&auto=format&fit=crop',
+        data.address,
+        data.city,
+        data.latitude,
+        data.longitude,
+        data.deliveryRadiusKm,
+        data.openingTime,
+        data.closingTime,
+        data.minOrderAmount,
+      ]
+    );
+
+    await logAuditEvent({
+      actorId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'RESTAURANT_SUBMITTED_ONBOARDING',
+      entity: 'RESTAURANT',
+      entityId: restId,
+      reason: 'Restaurant operator registered new storefront. Pending admin approval.',
+    });
+
+    const created = await query('SELECT * FROM restaurants WHERE id = $1', [restId]);
+    res.status(201).json({
+      success: true,
+      message: 'Restaurant submitted successfully! Our team will review and approve within 24 hours.',
+      restaurant: created.rows[0],
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function toggleOnlineStatus(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { isOnline } = req.body;
+    const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    const restId = restRes.rows[0].id;
+    await query('UPDATE restaurants SET is_online = $1, updated_at = NOW() WHERE id = $2', [
+      Boolean(isOnline),
+      restId,
+    ]);
+
+    res.json({
+      success: true,
+      message: `Storefront is now ${isOnline ? 'ONLINE and accepting orders' : 'OFFLINE (hidden from discovery)'}`,
+      isOnline: Boolean(isOnline),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function addCategory(req: Request, res: Response, next: NextFunction) {
+  try {
+    const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    const { name, displayOrder } = categorySchema.parse(req.body);
+    const catId = 'cat-' + uuidv4().substring(0, 8);
+
+    await query(
+      `INSERT INTO categories (id, restaurant_id, name, display_order, is_active)
+       VALUES ($1, $2, $3, $4, true)`,
+      [catId, restRes.rows[0].id, name, displayOrder]
+    );
+
+    const created = await query('SELECT * FROM categories WHERE id = $1', [catId]);
+    res.status(201).json({ success: true, message: 'Category added', category: created.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function addFoodItem(req: Request, res: Response, next: NextFunction) {
+  try {
+    const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    const data = foodItemSchema.parse(req.body);
+    const itemId = 'food-' + uuidv4().substring(0, 8);
+
+    await query(
+      `INSERT INTO food_items (
+        id, restaurant_id, category_id, name, description, price, is_veg, is_available, image_url, preparation_time_minutes
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        itemId,
+        restRes.rows[0].id,
+        data.categoryId || null,
+        data.name,
+        data.description || null,
+        data.price,
+        data.isVeg,
+        data.isAvailable,
+        data.imageUrl || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=500&auto=format&fit=crop',
+        data.preparationTimeMinutes,
+      ]
+    );
+
+    const created = await query('SELECT * FROM food_items WHERE id = $1', [itemId]);
+    res.status(201).json({ success: true, message: 'Menu item created', item: created.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateFoodItem(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    const data = foodItemSchema.parse(req.body);
+
+    const result = await query(
+      `UPDATE food_items
+       SET category_id = $1, name = $2, description = $3, price = $4, is_veg = $5,
+           is_available = $6, image_url = $7, preparation_time_minutes = $8, updated_at = NOW()
+       WHERE id = $9 AND restaurant_id = $10
+       RETURNING *`,
+      [
+        data.categoryId || null,
+        data.name,
+        data.description || null,
+        data.price,
+        data.isVeg,
+        data.isAvailable,
+        data.imageUrl || null,
+        data.preparationTimeMinutes,
+        id,
+        restRes.rows[0].id,
+      ]
+    );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Food item not found or unauthorized' });
+      return;
+    }
+
+    res.json({ success: true, message: 'Food item updated', item: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteFoodItem(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    await query('DELETE FROM food_items WHERE id = $1 AND restaurant_id = $2', [
+      id,
+      restRes.rows[0].id,
+    ]);
+
+    res.json({ success: true, message: 'Food item removed' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ================= RESTAURANT ORDER QUEUE & PROGRESSION ================= //
+
+export async function getRestaurantOrders(req: Request, res: Response, next: NextFunction) {
+  try {
+    const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    const restId = restRes.rows[0].id;
+
+    const ordersRes = await query(
+      `SELECT o.*,
+              u.name as customer_name, u.phone as customer_phone,
+              dp.name as delivery_partner_name, dp.phone as delivery_partner_phone,
+              (SELECT json_agg(oi.*) FROM order_items oi WHERE oi.order_id = o.id) as items
+       FROM orders o
+       JOIN users u ON u.id = o.customer_id
+       LEFT JOIN users dp ON dp.id = o.delivery_partner_id
+       WHERE o.restaurant_id = $1
+       ORDER BY o.created_at DESC`,
+      [restId]
+    );
+
+    res.json({ success: true, orders: ordersRes.rows });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateOrderStatusByRestaurant(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const { status, reason } = req.body as { status: OrderStatus; reason?: string };
+
+    const restRes = await query('SELECT id, name FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    const rest = restRes.rows[0];
+
+    const orderRes = await query('SELECT * FROM orders WHERE id = $1 AND restaurant_id = $2', [
+      id,
+      rest.id,
+    ]);
+
+    if (orderRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Order not found' });
+      return;
+    }
+
+    const order = orderRes.rows[0];
+
+    // Allowed restaurant transitions:
+    // PLACED/CONFIRMED -> PREPARING
+    // PREPARING -> READY_FOR_PICKUP
+    // CONFIRMED/PREPARING -> CANCELLED
+    validateOrderTransition(order.status, status);
+
+    await query(
+      `UPDATE orders
+       SET status = $1,
+           cancellation_reason = COALESCE($2, cancellation_reason),
+           updated_at = NOW()
+       WHERE id = $3`,
+      [status, reason || null, id]
+    );
+
+    // Notify customer
+    await sendNotification({
+      userId: order.customer_id,
+      title: `Order Update: ${status.replace(/_/g, ' ')}`,
+      body: `${rest.name} has marked your order ${order.order_number} as ${status.replace(/_/g, ' ')}.`,
+      type: 'ORDER_UPDATE',
+      data: { orderId: id, status },
+    });
+
+    res.json({
+      success: true,
+      message: `Order status updated to ${status}`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getRestaurantDashboardSummary(req: Request, res: Response, next: NextFunction) {
+  try {
+    const restRes = await query('SELECT id, name, avg_rating FROM restaurants WHERE owner_id = $1', [
+      req.user!.id,
+    ]);
+
+    if (restRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Restaurant not found' });
+      return;
+    }
+
+    const restId = restRes.rows[0].id;
+
+    // Metrics calculation: Gross revenue, Completed Orders, Active Orders, Avg Order Value
+    const metricsRes = await query(
+      `SELECT
+        COUNT(CASE WHEN status = 'DELIVERED' THEN 1 END) as completed_orders,
+        COUNT(CASE WHEN status IN ('PLACED', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP', 'OUT_FOR_DELIVERY') THEN 1 END) as active_orders,
+        COUNT(CASE WHEN status = 'CANCELLED' THEN 1 END) as cancelled_orders,
+        COALESCE(SUM(CASE WHEN status = 'DELIVERED' THEN item_total ELSE 0 END), 0) as gross_revenue,
+        COALESCE(AVG(CASE WHEN status = 'DELIVERED' THEN item_total ELSE NULL END), 0) as avg_order_value
+       FROM orders
+       WHERE restaurant_id = $1`,
+      [restId]
+    );
+
+    res.json({
+      success: true,
+      restaurant: restRes.rows[0],
+      summary: metricsRes.rows[0],
+    });
+  } catch (err) {
+    next(err);
+  }
+}

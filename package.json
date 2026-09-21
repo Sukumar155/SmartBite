@@ -1,0 +1,29 @@
+{
+  "name": "smartbite-monorepo",
+  "version": "1.0.0",
+  "description": "SmartBite - Production-shaped Food Delivery Marketplace (Customer, Restaurant, Delivery Partner, Admin)",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:backend": "npm --prefix backend run build",
+    "build:frontend": "npm --prefix frontend run build",
+    "test:backend": "npm --prefix backend test",
+    "lint": "npm --prefix backend run lint && npm --prefix frontend run lint",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck"
+  },
+  "keywords": [
+    "food-delivery",
+    "marketplace",
+    "express",
+    "react",
+    "postgresql",
+    "razorpay"
+  ],
+  "author": "SmartBite Team",
+  "license": "ISC"
+}

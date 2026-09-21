@@ -1,0 +1,176 @@
+import React from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { useCart } from '../context/CartContext';
+import {
+  ShoppingBag,
+  MapPin,
+  LogOut,
+  Utensils,
+  Bike,
+  Shield,
+  HelpCircle,
+  Clock,
+} from 'lucide-react';
+
+export const Navbar: React.FC = () => {
+  const { user, logout } = useAuth();
+  const { itemCount } = useCart();
+  const navigate = useNavigate();
+
+  return (
+    <header className="sticky top-0 z-40 bg-white border-b border-gray-200 shadow-sm">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between h-16">
+          {/* Logo & Location */}
+          <div className="flex items-center space-x-6">
+            <Link to="/" className="flex items-center space-x-2">
+              <div className="w-10 h-10 bg-orange-500 rounded-xl flex items-center justify-center text-white shadow-md shadow-orange-500/30">
+                <Utensils className="w-6 h-6" />
+              </div>
+              <div className="flex flex-col">
+                <span className="text-xl font-black tracking-tight text-gray-900">
+                  Smart<span className="text-orange-500">Bite</span>
+                </span>
+                <span className="text-[10px] text-gray-400 font-semibold tracking-wider -mt-1">
+                  FRESH • FAST • LOCAL
+                </span>
+              </div>
+            </Link>
+
+            {/* Location selector (Customer only) */}
+            {(!user || user.role === 'CUSTOMER') && (
+              <div className="hidden md:flex items-center space-x-2 bg-gray-100 hover:bg-gray-200 px-3 py-1.5 rounded-full text-xs text-gray-700 cursor-pointer transition">
+                <MapPin className="w-4 h-4 text-orange-500" />
+                <span className="font-semibold">Indiranagar, Bengaluru</span>
+                <span className="text-gray-400">▼</span>
+              </div>
+            )}
+          </div>
+
+          {/* Navigation items based on role */}
+          <div className="flex items-center space-x-4">
+            {user?.role === 'RESTAURANT_OWNER' && (
+              <nav className="flex items-center space-x-3 text-sm font-medium">
+                <Link to="/restaurant" className="text-gray-700 hover:text-orange-600 px-3 py-1.5 rounded-lg hover:bg-orange-50">
+                  Dashboard
+                </Link>
+                <Link to="/restaurant/queue" className="text-gray-700 hover:text-orange-600 px-3 py-1.5 rounded-lg hover:bg-orange-50">
+                  Live Orders
+                </Link>
+                <Link to="/restaurant/menu" className="text-gray-700 hover:text-orange-600 px-3 py-1.5 rounded-lg hover:bg-orange-50">
+                  Menu Manager
+                </Link>
+              </nav>
+            )}
+
+            {user?.role === 'DELIVERY_PARTNER' && (
+              <nav className="flex items-center space-x-3 text-sm font-medium">
+                <Link to="/delivery" className="text-gray-700 hover:text-emerald-600 px-3 py-1.5 rounded-lg hover:bg-emerald-50 flex items-center space-x-1">
+                  <Bike className="w-4 h-4 text-emerald-600" />
+                  <span>Feed</span>
+                </Link>
+                <Link to="/delivery/earnings" className="text-gray-700 hover:text-emerald-600 px-3 py-1.5 rounded-lg hover:bg-emerald-50">
+                  Earnings
+                </Link>
+              </nav>
+            )}
+
+            {user?.role === 'ADMIN' && (
+              <nav className="flex items-center space-x-3 text-sm font-medium">
+                <Link to="/admin" className="text-gray-700 hover:text-indigo-600 px-3 py-1.5 rounded-lg hover:bg-indigo-50 flex items-center space-x-1">
+                  <Shield className="w-4 h-4 text-indigo-600" />
+                  <span>Analytics</span>
+                </Link>
+                <Link to="/admin/restaurants" className="text-gray-700 hover:text-indigo-600 px-3 py-1.5 rounded-lg hover:bg-indigo-50">
+                  Storefronts
+                </Link>
+                <Link to="/admin/partners" className="text-gray-700 hover:text-indigo-600 px-3 py-1.5 rounded-lg hover:bg-indigo-50">
+                  Partners
+                </Link>
+                <Link to="/admin/orders" className="text-gray-700 hover:text-indigo-600 px-3 py-1.5 rounded-lg hover:bg-indigo-50">
+                  Orders
+                </Link>
+                <Link to="/admin/coupons" className="text-gray-700 hover:text-indigo-600 px-3 py-1.5 rounded-lg hover:bg-indigo-50">
+                  Coupons
+                </Link>
+                <Link to="/admin/support" className="text-gray-700 hover:text-indigo-600 px-3 py-1.5 rounded-lg hover:bg-indigo-50">
+                  Support
+                </Link>
+              </nav>
+            )}
+
+            {/* Customer specific links: Cart & Orders */}
+            {(!user || user.role === 'CUSTOMER') && (
+              <div className="flex items-center space-x-3">
+                <Link
+                  to="/orders"
+                  className="flex items-center space-x-1 text-gray-700 hover:text-orange-500 font-medium text-sm px-2.5 py-1.5 rounded-lg hover:bg-gray-100 transition"
+                >
+                  <Clock className="w-4 h-4" />
+                  <span className="hidden sm:inline">Orders</span>
+                </Link>
+
+                <Link
+                  to="/support"
+                  className="flex items-center space-x-1 text-gray-700 hover:text-orange-500 font-medium text-sm px-2.5 py-1.5 rounded-lg hover:bg-gray-100 transition"
+                >
+                  <HelpCircle className="w-4 h-4" />
+                  <span className="hidden sm:inline">Help</span>
+                </Link>
+
+                <Link
+                  to="/cart"
+                  className="relative flex items-center space-x-1 bg-orange-50 text-orange-600 hover:bg-orange-100 px-3 py-2 rounded-xl font-bold text-sm transition"
+                >
+                  <ShoppingBag className="w-5 h-5" />
+                  <span className="hidden sm:inline">Cart</span>
+                  {itemCount > 0 && (
+                    <span className="bg-orange-600 text-white text-[11px] font-extrabold w-5 h-5 rounded-full flex items-center justify-center">
+                      {itemCount}
+                    </span>
+                  )}
+                </Link>
+              </div>
+            )}
+
+            {/* User Profile / Auth buttons */}
+            {user ? (
+              <div className="flex items-center space-x-2 pl-2 border-l border-gray-200">
+                <div className="flex flex-col text-right hidden lg:block">
+                  <span className="text-xs font-bold text-gray-800">{user.name}</span>
+                  <span className="text-[10px] text-gray-400 capitalize">{user.role.toLowerCase().replace('_', ' ')}</span>
+                </div>
+                <button
+                  onClick={() => {
+                    logout();
+                    navigate('/');
+                  }}
+                  title="Logout"
+                  className="p-2 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center space-x-2">
+                <Link
+                  to="/login"
+                  className="text-sm font-semibold text-gray-700 hover:text-orange-500 px-3 py-1.5"
+                >
+                  Log in
+                </Link>
+                <Link
+                  to="/register"
+                  className="text-sm font-semibold bg-orange-500 hover:bg-orange-600 text-white px-4 py-1.5 rounded-lg shadow-sm transition"
+                >
+                  Sign up
+                </Link>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </header>
+  );
+};
