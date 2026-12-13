@@ -2,7 +2,7 @@ import { Pool, PoolClient } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import path from 'path';
 import fs from 'fs';
-import { config } from '../config/env.js';
+import { config, normalizeDatabaseTarget } from '../config/env.js';
 
 export interface DbClient {
   query<T = any>(sql: string, params?: any[]): Promise<{ rows: T[]; rowCount?: number }>;
@@ -13,6 +13,16 @@ let pgliteInstance: PGlite | null = null;
 
 export async function getDb(): Promise<DbClient> {
   if (config.databaseUrl) {
+    if (
+      config.nodeEnv === 'test' &&
+      process.env.DATABASE_URL &&
+      normalizeDatabaseTarget(config.databaseUrl) === normalizeDatabaseTarget(process.env.DATABASE_URL)
+    ) {
+      throw new Error(
+        'Refusing to connect in test mode: database URL resolves to the development DATABASE_URL.'
+      );
+    }
+
     if (!pool) {
       pool = new Pool({
         connectionString: config.databaseUrl,
@@ -23,7 +33,7 @@ export async function getDb(): Promise<DbClient> {
   }
 
   if (!pgliteInstance) {
-    const dataDir = path.resolve(process.cwd(), 'data', 'pgdata');
+    const dataDir = path.resolve(process.cwd(), config.pgliteDataDir);
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }

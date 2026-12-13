@@ -20,6 +20,10 @@ beforeAll(async () => {
 describe('Batch 1 — Auth Hardening (otp_codes & refresh_tokens)', () => {
   const testPhone = '+919876543216'; // Rahul Sharma (seeded customer)
 
+  beforeEach(() => {
+    delete process.env.ENABLE_DEV_OTP_ECHO;
+  });
+
   afterEach(async () => {
     delete process.env.ENABLE_DEV_OTP_ECHO;
     await query(`DELETE FROM otp_codes WHERE phone = $1`, [testPhone]);

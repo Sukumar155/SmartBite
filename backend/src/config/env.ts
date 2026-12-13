@@ -29,12 +29,59 @@ export function validateSecurityFlags(env: NodeJS.ProcessEnv = process.env): voi
   }
 }
 
+export function normalizeDatabaseTarget(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    let host = parsed.hostname.toLowerCase();
+    if (host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+      host = 'localhost';
+    }
+    const port = parsed.port || '5432';
+    const pathname = parsed.pathname.replace(/\/+$/, '') || '/postgres';
+    const schema = parsed.searchParams.get('schema') || 'public';
+    return `${parsed.protocol}//${host}:${port}${pathname}?schema=${schema}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function resolveDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.USE_PGLITE === 'true') {
+    return '';
+  }
+
+  if (env.NODE_ENV === 'test') {
+    const testUrl = (env.DATABASE_URL_TEST || '').trim();
+    const devUrl = (env.DATABASE_URL || '').trim();
+
+    if (!testUrl) {
+      throw new Error(
+        'Refusing to run tests: DATABASE_URL_TEST must be set when NODE_ENV=test (unless USE_PGLITE=true). Tests must not use DATABASE_URL.'
+      );
+    }
+
+    if (devUrl && normalizeDatabaseTarget(testUrl) === normalizeDatabaseTarget(devUrl)) {
+      throw new Error(
+        'Refusing to run tests: DATABASE_URL_TEST points to the same database as DATABASE_URL. Use a separate test database.'
+      );
+    }
+
+    return testUrl;
+  }
+
+  return (env.DATABASE_URL || '').trim();
+}
+
 validateSecurityFlags(process.env);
+const resolvedDatabaseUrl = resolveDatabaseUrl(process.env);
 
 export const config = {
   port: parseInt(process.env.PORT || '5000', 10),
   nodeEnv: process.env.NODE_ENV || '',
-  databaseUrl: process.env.USE_PGLITE === 'true' ? '' : (process.env.DATABASE_URL || ''),
+  databaseUrl: resolvedDatabaseUrl,
+  pgliteDataDir:
+    process.env.PGLITE_DATA_DIR || (process.env.NODE_ENV === 'test' ? 'data/pgdata_test' : 'data/pgdata'),
   jwtSecret: process.env.JWT_SECRET || 'smartbite-production-secret-key-32chars-min',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   

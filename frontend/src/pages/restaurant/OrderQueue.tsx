@@ -162,7 +162,7 @@ export const OrderQueue: React.FC = () => {
 
                   {/* Action Transition Buttons */}
                   <div className="pt-3 border-t border-gray-100 flex items-center gap-2">
-                    {order.status === 'CONFIRMED' || order.status === 'PLACED' ? (
+                    {order.status === 'CONFIRMED' ? (
                       <>
                         <button
                           disabled={isUpdating}

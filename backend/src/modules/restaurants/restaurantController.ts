@@ -516,6 +516,7 @@ export async function getRestaurantOrders(req: Request, res: Response, next: Nex
        JOIN users u ON u.id = o.customer_id
        LEFT JOIN users dp ON dp.id = o.delivery_partner_id
        WHERE o.restaurant_id = $1
+         AND (o.payment_method = 'COD' OR o.payment_status IN ('PAID', 'REFUND_INITIATED', 'REFUNDED'))
        ORDER BY o.created_at DESC`,
       [restId]
     );
@@ -552,6 +553,17 @@ export async function updateOrderStatusByRestaurant(req: Request, res: Response,
       }
 
       const currentOrder = orderRes.rows[0];
+      if (currentOrder.payment_method !== 'COD' && currentOrder.payment_status !== 'PAID') {
+        const err: any = new Error('Order payment has not been verified yet.');
+        err.statusCode = 409;
+        throw err;
+      }
+      if (currentOrder.status === 'PLACED') {
+        const err: any = new Error('Order cannot be processed while in PLACED status.');
+        err.statusCode = 409;
+        throw err;
+      }
+
       validateOrderTransition(currentOrder.status, status);
 
       await client.query(
@@ -611,7 +623,7 @@ export async function getRestaurantDashboardSummary(req: Request, res: Response,
     const metricsRes = await query(
       `SELECT
         COUNT(CASE WHEN status = 'DELIVERED' THEN 1 END) as completed_orders,
-        COUNT(CASE WHEN status IN ('PLACED', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP', 'OUT_FOR_DELIVERY') THEN 1 END) as active_orders,
+        COUNT(CASE WHEN status IN ('CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP', 'OUT_FOR_DELIVERY') AND (payment_method = 'COD' OR payment_status = 'PAID') THEN 1 END) as active_orders,
         COUNT(CASE WHEN status = 'CANCELLED' THEN 1 END) as cancelled_orders,
         COALESCE(SUM(CASE WHEN status = 'DELIVERED' THEN item_total ELSE 0 END), 0) as gross_revenue,
         COALESCE(AVG(CASE WHEN status = 'DELIVERED' THEN item_total ELSE NULL END), 0) as avg_order_value

@@ -74,6 +74,7 @@ export async function getAvailableFeed(req: Request, res: Response, next: NextFu
        WHERE da.status = 'REQUESTED'
          AND o.delivery_partner_id IS NULL
          AND o.status IN ('CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP')
+         AND (o.payment_method = 'COD' OR o.payment_status = 'PAID')
        ORDER BY da.created_at DESC`
     );
 
@@ -224,7 +225,8 @@ export async function acceptDelivery(req: Request, res: Response, next: NextFunc
       // 3. Lock both assignment and order rows atomically
       const daRes = await client.query(
         `SELECT da.*, o.id as order_id, o.order_number, o.customer_id, o.restaurant_id,
-                o.status as order_status, o.delivery_partner_id as order_delivery_partner_id
+                o.status as order_status, o.payment_method as order_payment_method,
+                o.payment_status as order_payment_status, o.delivery_partner_id as order_delivery_partner_id
          FROM delivery_assignments da
          JOIN orders o ON o.id = da.order_id
          WHERE da.id = $1
@@ -239,6 +241,15 @@ export async function acceptDelivery(req: Request, res: Response, next: NextFunc
       }
 
       const assignment = daRes.rows[0];
+
+      if (
+        assignment.order_status === 'PLACED' ||
+        (assignment.order_payment_method !== 'COD' && assignment.order_payment_status !== 'PAID')
+      ) {
+        const err: any = new Error('Order payment has not been verified yet.');
+        err.statusCode = 409;
+        throw err;
+      }
 
       if (assignment.status !== 'REQUESTED' || assignment.order_delivery_partner_id !== null) {
         const err: any = new Error('This delivery request was already accepted by another partner.');
