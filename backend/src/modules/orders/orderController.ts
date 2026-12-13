@@ -8,6 +8,7 @@ import { validateOrderTransition, OrderStatus } from '../../utils/stateMachine.j
 import { createRazorpayOrder, processRefund } from '../../services/paymentService.js';
 import { sendNotification } from '../../services/notificationService.js';
 import { logAuditEvent } from '../../services/auditService.js';
+import { recordOrderStatusHistory } from '../../services/orderHistoryService.js';
 
 const checkoutSchema = z.object({
   addressId: z.string().min(1, 'Delivery address is required'),
@@ -75,13 +76,32 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       }
 
       // 4. Fetch Delivery Address & Validate Radius
-      const addrRes = await client.query(
+      let addrRes = await client.query(
         `SELECT * FROM user_addresses WHERE id = $1 AND user_id = $2`,
         [addressId, userId]
       );
 
       if (addrRes.rows.length === 0) {
-        throw new Error('Delivery address not found.');
+        const normAddr = await client.query(
+          `SELECT * FROM addresses WHERE id = $1 AND user_id = $2`,
+          [addressId, userId]
+        );
+        if (normAddr.rows.length > 0) {
+          const a = normAddr.rows[0];
+          await client.query(
+            `INSERT INTO user_addresses (id, user_id, label, address_line1, locality, city, state, postal_code, latitude, longitude, is_default)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             ON CONFLICT (id) DO NOTHING`,
+            [a.id, a.user_id, a.label, a.address_line, a.locality, a.city, a.state, a.pincode, a.latitude, a.longitude, a.is_default]
+          );
+          addrRes = await client.query(`SELECT * FROM user_addresses WHERE id = $1 AND user_id = $2`, [addressId, userId]);
+        }
+      }
+
+      if (addrRes.rows.length === 0) {
+        const err: any = new Error('Delivery address not found.');
+        err.statusCode = 404;
+        throw err;
       }
 
       const address = addrRes.rows[0];
@@ -106,20 +126,37 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
           `SELECT * FROM coupons
            WHERE code = $1 AND is_active = true
            AND (restaurant_id IS NULL OR restaurant_id = $2)
+           AND (valid_from IS NULL OR valid_from <= NOW())
            AND (valid_to IS NULL OR valid_to > NOW())
            FOR UPDATE`,
           [couponCode.toUpperCase(), restaurant.id]
         );
 
         if (cRes.rows.length === 0) {
-          throw new Error('Invalid or expired coupon code.');
+          const err: any = new Error('Invalid or expired coupon code.');
+          err.statusCode = 400;
+          throw err;
         }
 
         couponRecord = cRes.rows[0];
 
-        // Check usage limits
+        // Check global usage limit
         if (couponRecord.times_used >= couponRecord.usage_limit) {
-          throw new Error('This coupon has reached its maximum global usage limit.');
+          const err: any = new Error('This coupon has reached its maximum global usage limit.');
+          err.statusCode = 409;
+          throw err;
+        }
+
+        // Check per-user limit against coupon_redemptions
+        const perUserLimit = couponRecord.per_user_limit ?? 1;
+        const userRedemptions = await client.query<{ cnt: string }>(
+          `SELECT COUNT(*) AS cnt FROM coupon_redemptions WHERE coupon_id = $1 AND user_id = $2`,
+          [couponRecord.id, userId]
+        );
+        if (parseInt(userRedemptions.rows[0].cnt, 10) >= perUserLimit) {
+          const err: any = new Error('You have reached the maximum usage limit for this coupon.');
+          err.statusCode = 409;
+          throw err;
         }
 
         // Check first order limit
@@ -129,7 +166,9 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
             [userId]
           );
           if (prevOrders.rows.length > 0) {
-            throw new Error('This coupon is valid only on your first order.');
+            const err: any = new Error('This coupon is valid only on your first order.');
+            err.statusCode = 400;
+            throw err;
           }
         }
 
@@ -150,15 +189,25 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       const totals = calculateOrderTotals(calcItems, distanceKm, couponDiscountConfig);
 
       if (restaurant.min_order_amount && totals.itemTotal < Number(restaurant.min_order_amount)) {
-        throw new Error(`Minimum order amount for ${restaurant.name} is ₹${restaurant.min_order_amount}`);
+        const err: any = new Error(`Minimum order amount for ${restaurant.name} is ₹${restaurant.min_order_amount}`);
+        err.statusCode = 400;
+        throw err;
       }
 
-      // If coupon was applied, atomically increment usage count
+      // If coupon was applied, atomically increment usage count under guard
       if (couponRecord) {
-        await client.query(
-          `UPDATE coupons SET times_used = times_used + 1 WHERE id = $1`,
+        const incRes = await client.query(
+          `UPDATE coupons
+           SET times_used = times_used + 1, updated_at = NOW()
+           WHERE id = $1 AND times_used < usage_limit
+           RETURNING id`,
           [couponRecord.id]
         );
+        if (incRes.rows.length === 0) {
+          const err: any = new Error('This coupon has reached its maximum global usage limit.');
+          err.statusCode = 409;
+          throw err;
+        }
       }
 
       // 7. Create Order record with immutable snapshots (Rule 4)
@@ -179,15 +228,21 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       };
 
       const initialStatus = paymentMethod === 'COD' ? 'CONFIRMED' : 'PLACED';
-      const initialPaymentStatus = paymentMethod === 'COD' ? 'PENDING' : 'PENDING';
+      const initialPaymentStatus = 'PENDING';
 
       await client.query(
         `INSERT INTO orders (
           id, order_number, customer_id, restaurant_id, address_id, delivery_address_snapshot,
-          status, item_total, packaging_fee, delivery_fee, gst_amount, discount_amount, total_amount,
-          coupon_id, payment_method, payment_status, special_instructions, estimated_delivery_minutes
+          status, order_status, item_total, subtotal, packaging_fee, delivery_fee,
+          gst_amount, tax, discount_amount, discount, total_amount,
+          coupon_id, payment_method, payment_status, special_instructions, estimated_delivery_minutes,
+          placed_at, confirmed_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
+          $1, $2, $3, $4, $5, $6,
+          $7, $7, $8, $8, $9, $10,
+          $11, $11, $12, $12, $13,
+          $14, $15, $16, $17, $18,
+          NOW(), $19::timestamptz
         )`,
         [
           orderId,
@@ -208,17 +263,37 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
           initialPaymentStatus,
           specialInstructions || null,
           etaMinutes,
+          initialStatus === 'CONFIRMED' ? new Date().toISOString() : null,
         ]
       );
+
+      // Record coupon redemption atomically within the same order transaction
+      if (couponRecord) {
+        await client.query(
+          `INSERT INTO coupon_redemptions (id, coupon_id, user_id, order_id, discount_applied, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+          ['cr-' + uuidv4().substring(0, 10), couponRecord.id, userId, orderId, totals.discountAmount]
+        );
+      }
+
+      // Record initial order status history inside the same transaction
+      await recordOrderStatusHistory(client, {
+        orderId,
+        fromStatus: null,
+        toStatus: initialStatus,
+        actorId: userId,
+        reason: paymentMethod === 'COD' ? 'COD order placed and confirmed' : 'Order placed awaiting payment',
+      });
 
       // 8. Create immutable line item snapshots (Rule 4)
       for (const it of itemsRes.rows) {
         const itemSubtotal = Number((Number(it.price) * it.quantity).toFixed(2));
         await client.query(
           `INSERT INTO order_items (
-            id, order_id, food_item_id, item_name_snapshot, item_price_snapshot, is_veg_snapshot,
+            id, order_id, food_item_id, item_name_snapshot, name_snapshot,
+            item_price_snapshot, price_snapshot, is_veg_snapshot,
             quantity, subtotal, special_instructions
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          ) VALUES ($1, $2, $3, $4, $4, $5, $5, $6, $7, $8, $9)`,
           [
             'oi-' + uuidv4().substring(0, 8),
             orderId,
@@ -239,9 +314,20 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       // 10. Auto-create delivery assignment record ready for delivery partner feed
       const estEarnings = calculateDeliveryPartnerEarnings(distanceKm);
       await client.query(
-        `INSERT INTO delivery_assignments (id, order_id, status, estimated_earnings, distance_km)
-         VALUES ($1, $2, 'REQUESTED', $3, $4)`,
-        ['da-' + uuidv4().substring(0, 8), orderId, estEarnings, distanceKm]
+        `INSERT INTO delivery_assignments (
+          id, order_id, status, pickup_latitude, pickup_longitude, drop_latitude, drop_longitude,
+          estimated_earnings, earnings, distance_km
+        ) VALUES ($1, $2, 'REQUESTED', $3, $4, $5, $6, $7, $7, $8)`,
+        [
+          'da-' + uuidv4().substring(0, 8),
+          orderId,
+          restaurant.latitude,
+          restaurant.longitude,
+          address.latitude,
+          address.longitude,
+          estEarnings,
+          distanceKm,
+        ]
       );
 
       // 11. If COD, create payment entry
@@ -326,10 +412,12 @@ export async function getOrderDetail(req: Request, res: Response, next: NextFunc
 
     const orderRes = await query(
       `SELECT o.*,
+              r.owner_id as restaurant_owner_id,
               r.name as restaurant_name, r.image_url as restaurant_image, r.address as restaurant_address,
               r.latitude as restaurant_latitude, r.longitude as restaurant_longitude, r.phone as restaurant_phone,
               dp.name as delivery_partner_name, dp.phone as delivery_partner_phone,
               (SELECT json_agg(oi.*) FROM order_items oi WHERE oi.order_id = o.id) as items,
+              (SELECT json_agg(osh.* ORDER BY osh.created_at ASC) FROM order_status_history osh WHERE osh.order_id = o.id) as status_history,
               (SELECT row_to_json(p.*) FROM payments p WHERE p.order_id = o.id LIMIT 1) as payment,
               (SELECT row_to_json(dl.*) FROM delivery_locations dl WHERE dl.order_id = o.id ORDER BY dl.recorded_at DESC LIMIT 1) as live_location,
               (SELECT row_to_json(rev.*) FROM reviews rev WHERE rev.order_id = o.id LIMIT 1) as review
@@ -349,8 +437,9 @@ export async function getOrderDetail(req: Request, res: Response, next: NextFunc
 
     // Authorization check: Customer can only view own order; Restaurant can only view their own orders; Delivery partner can view assigned orders; Admin can view all
     if (
-      role === 'CUSTOMER' && order.customer_id !== userId ||
-      role === 'DELIVERY_PARTNER' && order.delivery_partner_id !== userId && order.status !== 'READY_FOR_PICKUP'
+      (role === 'CUSTOMER' && order.customer_id !== userId) ||
+      (role === 'RESTAURANT_OWNER' && order.restaurant_owner_id !== userId) ||
+      (role === 'DELIVERY_PARTNER' && order.delivery_partner_id !== userId && order.status !== 'READY_FOR_PICKUP')
     ) {
       res.status(403).json({ success: false, message: 'Forbidden. You do not have access to this order.' });
       return;
@@ -369,42 +458,57 @@ export async function cancelOrder(req: Request, res: Response, next: NextFunctio
     const userId = req.user!.id;
     const role = req.user!.role;
 
-    const orderRes = await query('SELECT * FROM orders WHERE id = $1', [id]);
-    if (orderRes.rows.length === 0) {
-      res.status(404).json({ success: false, message: 'Order not found' });
-      return;
-    }
+    const outcome = await transaction(async (client) => {
+      const orderRes = await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [id]);
+      if (orderRes.rows.length === 0) {
+        return { ok: false as const, status: 404, message: 'Order not found' };
+      }
 
-    const order = orderRes.rows[0];
+      const order = orderRes.rows[0];
 
-    // Check permissions
-    if (role === 'CUSTOMER' && order.customer_id !== userId) {
-      res.status(403).json({ success: false, message: 'Forbidden' });
-      return;
-    }
+      if (role === 'CUSTOMER' && order.customer_id !== userId) {
+        return { ok: false as const, status: 403, message: 'Forbidden' };
+      }
 
-    // Cancellation policy check:
-    // Customer can only cancel before restaurant starts PREPARING
-    if (role === 'CUSTOMER' && !['PLACED', 'CONFIRMED'].includes(order.status)) {
-      res.status(400).json({
-        success: false,
-        message: 'Order is already being prepared by the kitchen and cannot be cancelled by customer.',
+      if (role === 'CUSTOMER' && !['PLACED', 'CONFIRMED'].includes(order.status)) {
+        return {
+          ok: false as const,
+          status: 400,
+          message: 'Order is already being prepared by the kitchen and cannot be cancelled by customer.',
+        };
+      }
+
+      validateOrderTransition(order.status, 'CANCELLED');
+
+      await client.query(
+        `UPDATE orders
+         SET status = 'CANCELLED',
+             order_status = 'CANCELLED',
+             cancellation_reason = $1,
+             cancelled_at = COALESCE(cancelled_at, NOW()),
+             updated_at = NOW()
+         WHERE id = $2`,
+        [reason, id]
+      );
+
+      await recordOrderStatusHistory(client, {
+        orderId: id,
+        fromStatus: order.status,
+        toStatus: 'CANCELLED',
+        actorId: userId,
+        reason,
       });
+
+      if (order.payment_status === 'PAID') {
+        await processRefund(id, `Order cancelled: ${reason}`, userId, role, client);
+      }
+
+      return { ok: true as const };
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ success: false, message: outcome.message });
       return;
-    }
-
-    validateOrderTransition(order.status, 'CANCELLED');
-
-    await query(
-      `UPDATE orders
-       SET status = 'CANCELLED', cancellation_reason = $1, updated_at = NOW()
-       WHERE id = $2`,
-      [reason, id]
-    );
-
-    // If paid, trigger refund automatically
-    if (order.payment_status === 'PAID') {
-      await processRefund(id, `Order cancelled: ${reason}`, userId, role);
     }
 
     await logAuditEvent({

@@ -1,9 +1,11 @@
 import app from './app.js';
-import { config } from './config/env.js';
+import { config, validateSecurityFlags } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
 
-async function startServer() {
+export async function startServer() {
   try {
+    validateSecurityFlags(process.env);
+
     // Run database migrations on boot
     await runMigrations();
 
@@ -21,4 +23,6 @@ async function startServer() {
   }
 }
 
-startServer();
+if (process.env.NODE_ENV !== 'test') {
+  startServer();
+}

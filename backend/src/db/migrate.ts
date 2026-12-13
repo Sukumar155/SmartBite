@@ -80,6 +80,71 @@ async function ensureForeignKeyDeleteRule(
   );
 }
 
+export async function backfillAddresses(client: DbClient): Promise<void> {
+  // Normalize missing locality on legacy user_addresses rows before syncing so both tables match identically
+  await client.query(`
+    UPDATE user_addresses
+    SET locality = COALESCE(locality, landmark, address_line2),
+        updated_at = NOW()
+    WHERE locality IS NULL
+      AND COALESCE(landmark, address_line2) IS NOT NULL
+  `);
+
+  await client.query(`
+    INSERT INTO addresses (
+      id, user_id, label, address_line, locality, city, state, pincode, latitude, longitude, is_default, created_at, updated_at
+    )
+    SELECT
+      ua.id,
+      ua.user_id,
+      COALESCE(ua.label, 'Home'),
+      ua.address_line1,
+      ua.locality,
+      ua.city,
+      ua.state,
+      ua.postal_code,
+      ua.latitude,
+      ua.longitude,
+      COALESCE(ua.is_default, false),
+      COALESCE(ua.created_at, NOW()),
+      COALESCE(ua.updated_at, NOW())
+    FROM user_addresses ua
+    ON CONFLICT (id) DO UPDATE
+    SET label = EXCLUDED.label,
+        address_line = EXCLUDED.address_line,
+        locality = EXCLUDED.locality,
+        city = EXCLUDED.city,
+        state = EXCLUDED.state,
+        pincode = EXCLUDED.pincode,
+        latitude = EXCLUDED.latitude,
+        longitude = EXCLUDED.longitude,
+        is_default = EXCLUDED.is_default,
+        updated_at = EXCLUDED.updated_at
+  `);
+
+  await client.query(`
+    INSERT INTO user_addresses (
+      id, user_id, label, address_line1, locality, city, state, postal_code, latitude, longitude, is_default, created_at, updated_at
+    )
+    SELECT
+      a.id,
+      a.user_id,
+      a.label,
+      a.address_line,
+      a.locality,
+      a.city,
+      a.state,
+      a.pincode,
+      a.latitude,
+      a.longitude,
+      a.is_default,
+      COALESCE(a.created_at, NOW()),
+      COALESCE(a.updated_at, NOW())
+    FROM addresses a
+    ON CONFLICT (id) DO NOTHING
+  `);
+}
+
 const MIGRATIONS: MigrationStep[] = [
   {
     version: '001_create_tables',
@@ -449,6 +514,20 @@ const MIGRATIONS: MigrationStep[] = [
       for (const statement of statements) {
         await client.query(statement);
       }
+    },
+  },
+  {
+    version: '005_backfill_addresses_sync',
+    name: 'Backfill addresses and user_addresses symmetrically so both tables stay identical',
+    up: async (client) => {
+      await backfillAddresses(client);
+    },
+  },
+  {
+    version: '006_normalize_addresses_locality_sync',
+    name: 'Normalize legacy user_addresses.locality before syncing addresses and user_addresses',
+    up: async (client) => {
+      await backfillAddresses(client);
     },
   },
 ];

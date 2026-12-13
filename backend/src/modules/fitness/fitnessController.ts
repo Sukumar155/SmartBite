@@ -907,28 +907,46 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
   const { fitness_goal, dietary_preference } = profRes.rows[0];
 
   let recommendedCategories = ['Healthy Bites', 'Balanced Meals'];
+  let preferredTags = ['balanced', 'light', 'hydration'];
   let rationale = 'Wholesome options selected to support balanced nutrition and daily vitality.';
 
   if (fitness_goal === 'MUSCLE_BUILDING' || fitness_goal === 'STRENGTH_IMPROVEMENT') {
     recommendedCategories = ['High Protein', 'Protein Bowls', 'Tandoori & Grill'];
+    preferredTags = ['protein_rich', 'post_workout'];
     rationale = 'Dishes with hearty protein density to support post-workout muscle repair and strength recovery.';
   } else if (fitness_goal === 'WEIGHT_MANAGEMENT') {
     recommendedCategories = ['Salads & Healthy Bowls', 'Portion-Conscious Meals', 'Fresh Juices'];
+    preferredTags = ['vegetable_rich', 'portion_conscious', 'light'];
     rationale = 'Nutrient-rich, fiber-packed selections to support light, balanced meal choices.';
   } else if (fitness_goal === 'ENDURANCE') {
     recommendedCategories = ['Whole Grain Options', 'Balanced Indian Thalis', 'Fresh Juices'];
+    preferredTags = ['balanced', 'hydration', 'post_workout'];
     rationale = 'Complex carbohydrates and natural electrolytes to fuel endurance movement.';
   }
 
-  // Query eligible food items matching approved, open restaurants
+  // Query eligible food items matching approved, online, open, non-deleted restaurants & menu_tags
   const itemsRes = await query<any>(
-    `SELECT fi.id, fi.name, fi.description, fi.price, fi.is_veg, fi.image_url, 
-            r.id as restaurant_id, r.name as restaurant_name, r.avg_rating
+    `SELECT fi.id, fi.name, fi.description, fi.price, fi.is_veg, fi.image_url,
+            r.id as restaurant_id, r.name as restaurant_name, r.avg_rating,
+            COALESCE(
+              ARRAY_AGG(DISTINCT mt.name) FILTER (WHERE mt.name IS NOT NULL),
+              '{}'::text[]
+            ) as tags,
+            COUNT(DISTINCT CASE WHEN mt.name = ANY($1) THEN mt.id END) as tag_match_score
      FROM food_items fi
      JOIN restaurants r ON fi.restaurant_id = r.id
-     WHERE r.is_approved = true AND r.is_online = true AND r.is_open = true AND fi.is_available = true
-     ORDER BY r.avg_rating DESC
-     LIMIT 8`
+     LEFT JOIN food_item_tags fit ON fit.food_item_id = fi.id
+     LEFT JOIN menu_tags mt ON mt.id = fit.tag_id
+     WHERE r.is_approved = true
+       AND r.is_online = true
+       AND r.is_open = true
+       AND r.deleted_at IS NULL
+       AND fi.is_available = true
+       AND fi.deleted_at IS NULL
+     GROUP BY fi.id, r.id
+     ORDER BY tag_match_score DESC, r.avg_rating DESC
+     LIMIT 8`,
+    [preferredTags]
   );
 
   res.json({
@@ -938,6 +956,7 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
     dietaryPreference: dietary_preference,
     rationale,
     categories: recommendedCategories,
+    recommendedTags: preferredTags,
     items: itemsRes.rows.map((i: any) => ({
       id: i.id,
       name: i.name,
@@ -948,6 +967,7 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
       restaurantId: i.restaurant_id,
       restaurantName: i.restaurant_name,
       rating: Number(i.avg_rating),
+      tags: i.tags || [],
     })),
     disclaimer: PERSISTENT_DISCLAIMER,
   });

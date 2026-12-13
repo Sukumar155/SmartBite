@@ -1,10 +1,40 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+const ALLOWED_DEV_TEST_ENVS = new Set(['development', 'test']);
+
+export function isAllowedDevEnv(nodeEnv: string | undefined): boolean {
+  return typeof nodeEnv === 'string' && ALLOWED_DEV_TEST_ENVS.has(nodeEnv);
+}
+
+export function isMockPaymentsAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ALLOW_MOCK_PAYMENTS === 'true' && isAllowedDevEnv(env.NODE_ENV);
+}
+
+export function isDevOtpEchoAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ENABLE_DEV_OTP_ECHO === 'true' && isAllowedDevEnv(env.NODE_ENV);
+}
+
+export function validateSecurityFlags(env: NodeJS.ProcessEnv = process.env): void {
+  const nodeEnv = env.NODE_ENV;
+  if (env.ALLOW_MOCK_PAYMENTS === 'true' && !isAllowedDevEnv(nodeEnv)) {
+    throw new Error(
+      `Refusing to start: ALLOW_MOCK_PAYMENTS=true is only permitted when NODE_ENV is "development" or "test" (got ${nodeEnv ?? 'unset'})`
+    );
+  }
+  if (env.ENABLE_DEV_OTP_ECHO === 'true' && !isAllowedDevEnv(nodeEnv)) {
+    throw new Error(
+      `Refusing to start: ENABLE_DEV_OTP_ECHO=true is only permitted when NODE_ENV is "development" or "test" (got ${nodeEnv ?? 'unset'})`
+    );
+  }
+}
+
+validateSecurityFlags(process.env);
+
 export const config = {
   port: parseInt(process.env.PORT || '5000', 10),
-  nodeEnv: process.env.NODE_ENV || 'development',
-  databaseUrl: process.env.DATABASE_URL || '',
+  nodeEnv: process.env.NODE_ENV || '',
+  databaseUrl: process.env.USE_PGLITE === 'true' ? '' : (process.env.DATABASE_URL || ''),
   jwtSecret: process.env.JWT_SECRET || 'smartbite-production-secret-key-32chars-min',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   

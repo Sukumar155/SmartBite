@@ -90,10 +90,10 @@ export async function seedDatabase() {
     await client.query(`
       INSERT INTO addresses (id, user_id, label, address_line, locality, city, state, pincode, latitude, longitude, is_default)
       VALUES
-        ('addr-rahul-home', $1, 'Home', 'Flat 402, Sunshine Heights, 12th Main', 'Indiranagar', 'Bengaluru', 'Karnataka', '560038', 12.9784, 77.6408, true),
-        ('addr-rahul-work', $1, 'Work', '4th Floor, Tech Hub Tower, Outer Ring Road', 'Bellandur', 'Bengaluru', 'Karnataka', '560103', 12.9279, 77.6836, false),
-        ('addr-priya-home', $2, 'Home', 'Villa 12, Green Meadows, Sector 2', 'HSR Layout', 'Bengaluru', 'Karnataka', '560102', 12.9121, 77.6446, true),
-        ('addr-karan-home', $3, 'Home', 'Apt 304, FitLiving Residency, 80 Feet Road', 'Indiranagar', 'Bengaluru', 'Karnataka', '560038', 12.9765, 77.6425, true)
+        ('addr-rahul-home', $1, 'Home', 'Flat 402, Sunshine Heights', 'Indiranagar', 'Bengaluru', 'Karnataka', '560038', 12.9784, 77.6408, true),
+        ('addr-rahul-work', $1, 'Work', '4th Floor, Tech Hub Tower', 'Bellandur', 'Bengaluru', 'Karnataka', '560103', 12.9279, 77.6836, false),
+        ('addr-priya-home', $2, 'Home', 'Villa 12, Green Meadows', 'HSR Layout', 'Bengaluru', 'Karnataka', '560102', 12.9121, 77.6446, true),
+        ('addr-karan-home', $3, 'Home', 'Apt 304, FitLiving Residency', 'Indiranagar', 'Bengaluru', 'Karnataka', '560038', 12.9765, 77.6425, true)
       ON CONFLICT (id) DO NOTHING;
     `, [customer1Id, customer2Id, personaGymId]);
 
@@ -214,12 +214,18 @@ export async function seedDatabase() {
       )
       VALUES
         ('c-welcome50', 'WELCOME50', 'PERCENTAGE', 50.00, 199.00, 199.00, 100.00, 100.00, NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', 1000, 1, 5, NULL, true, true, 'ACTIVE'),
-        ('c-tasty20', 'TASTY20', 'PERCENTAGE', 20.00, 250.00, 250.00, 120.00, 120.00, NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', 500, 5, 12, NULL, false, true, 'ACTIVE'),
+        ('c-tasty20', 'TASTY20', 'PERCENTAGE', 20.00, 250.00, 250.00, 120.00, 120.00, NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', 500, 500, 12, NULL, false, true, 'ACTIVE'),
         ('c-freedel', 'FREEDEL', 'FREE_DELIVERY', 30.00, 200.00, 200.00, 50.00, 50.00, NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', 500, 3, 2, NULL, false, true, 'ACTIVE'),
         ('c-spice100', 'SPICE100', 'FLAT', 100.00, 400.00, 400.00, 100.00, 100.00, NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', 200, 2, 1, $1, false, true, 'ACTIVE'),
         ('c-fitfuel15', 'FITFUEL15', 'PERCENTAGE', 15.00, 200.00, 200.00, 90.00, 90.00, NOW() - INTERVAL '1 day', NOW() + INTERVAL '45 days', NOW() - INTERVAL '1 day', NOW() + INTERVAL '45 days', 500, 3, 0, $2, false, true, 'ACTIVE')
       ON CONFLICT (id) DO NOTHING;
     `, [rest1Id, rest4Id]);
+
+    await client.query(`
+      UPDATE coupons
+      SET per_user_limit = GREATEST(per_user_limit, 500), updated_at = NOW()
+      WHERE id = 'c-tasty20' AND per_user_limit < 500
+    `);
 
     // 7. Sample Orders in Different Statuses
     const sampleOrderId = 'order-demo-01';

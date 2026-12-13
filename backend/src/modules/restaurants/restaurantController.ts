@@ -1,11 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { query, transaction } from '../../db/index.js';
+import { DbClient, query, transaction } from '../../db/index.js';
 import { calculateDistanceKm, calculateEtaMinutes } from '../../services/locationService.js';
 import { validateOrderTransition, OrderStatus } from '../../utils/stateMachine.js';
 import { sendNotification } from '../../services/notificationService.js';
 import { logAuditEvent } from '../../services/auditService.js';
+import { recordOrderStatusHistory } from '../../services/orderHistoryService.js';
 
 const restaurantOnboardingSchema = z.object({
   name: z.string().min(2),
@@ -36,9 +37,55 @@ const foodItemSchema = z.object({
   isAvailable: z.boolean().default(true),
   imageUrl: z.string().url().optional(),
   preparationTimeMinutes: z.number().min(5).max(120).default(20),
+  tags: z.array(z.string()).optional(),
 });
 
+async function syncFoodItemTags(client: DbClient, foodItemId: string, tags?: string[]): Promise<string[]> {
+  if (!tags) {
+    const existing = await client.query<{ name: string }>(
+      `SELECT mt.name
+       FROM food_item_tags fit
+       JOIN menu_tags mt ON mt.id = fit.tag_id
+       WHERE fit.food_item_id = $1
+       ORDER BY mt.name ASC`,
+      [foodItemId]
+    );
+    return existing.rows.map((r) => r.name);
+  }
+
+  await client.query('DELETE FROM food_item_tags WHERE food_item_id = $1', [foodItemId]);
+  if (tags.length === 0) {
+    return [];
+  }
+
+  const normalized = tags.map((t) => t.trim().toLowerCase()).filter(Boolean);
+  const tagRows = await client.query<{ id: string; name: string }>(
+    `SELECT id, name FROM menu_tags WHERE LOWER(name) = ANY($1) OR id = ANY($2)`,
+    [normalized, tags]
+  );
+
+  for (const tag of tagRows.rows) {
+    await client.query(
+      `INSERT INTO food_item_tags (id, food_item_id, tag_id, created_at, updated_at)
+       VALUES ($1, $2, $3, NOW(), NOW())
+       ON CONFLICT (food_item_id, tag_id) DO NOTHING`,
+      ['fit-' + uuidv4().substring(0, 10), foodItemId, tag.id]
+    );
+  }
+
+  return tagRows.rows.map((r) => r.name);
+}
+
 // ================= CUSTOMER / PUBLIC DISCOVERY ================= //
+
+export async function listMenuTags(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await query('SELECT id, name, description FROM menu_tags ORDER BY name ASC');
+    res.json({ success: true, tags: result.rows });
+  } catch (err) {
+    next(err);
+  }
+}
 
 export async function discoverRestaurants(req: Request, res: Response, next: NextFunction) {
   try {
@@ -47,6 +94,7 @@ export async function discoverRestaurants(req: Request, res: Response, next: Nex
       lng,
       search,
       cuisine,
+      tag,
       vegOnly,
       sortBy = 'rating', // 'rating' | 'distance' | 'delivery_time' | 'price'
       maxPrice,
@@ -55,20 +103,28 @@ export async function discoverRestaurants(req: Request, res: Response, next: Nex
     const userLat = lat ? parseFloat(lat as string) : 12.9784; // Default to Bangalore Indiranagar if omitted
     const userLng = lng ? parseFloat(lng as string) : 77.6408;
 
-    // Rule 3: Enforce orderability in query layer: is_approved = true
+    // Rule 3: Enforce orderability in query layer: is_approved = true AND deleted_at IS NULL
     const result = await query(
       `SELECT r.*,
-              (SELECT json_agg(json_build_object('id', fi.id, 'name', fi.name, 'price', fi.price, 'is_veg', fi.is_veg))
-               FROM food_items fi WHERE fi.restaurant_id = r.id AND fi.is_available = true) as sample_items
+              (SELECT json_agg(json_build_object(
+                'id', fi.id, 'name', fi.name, 'price', fi.price, 'is_veg', fi.is_veg,
+                'tags', COALESCE((
+                  SELECT json_agg(mt.name ORDER BY mt.name)
+                  FROM food_item_tags fit
+                  JOIN menu_tags mt ON mt.id = fit.tag_id
+                  WHERE fit.food_item_id = fi.id
+                ), '[]'::json)
+              ))
+               FROM food_items fi WHERE fi.restaurant_id = r.id AND fi.is_available = true AND fi.deleted_at IS NULL) as sample_items
        FROM restaurants r
-       WHERE r.is_approved = true
+       WHERE r.is_approved = true AND r.deleted_at IS NULL
        ORDER BY r.avg_rating DESC`
     );
 
     let restaurants = result.rows.map((r) => {
       const distanceKm = calculateDistanceKm(r.latitude, r.longitude, userLat, userLng);
       const isWithinRadius = distanceKm <= r.delivery_radius_km;
-      const isCurrentlyOrderable = r.is_approved && r.is_online && r.is_open && isWithinRadius;
+      const isCurrentlyOrderable = r.is_approved && r.is_online && r.is_open && !r.deleted_at && isWithinRadius;
       const etaMinutes = calculateEtaMinutes(distanceKm, 20);
 
       return {
@@ -80,7 +136,6 @@ export async function discoverRestaurants(req: Request, res: Response, next: Nex
       };
     });
 
-    // Filter by radius if strict, or show serviceable ones
     // Search filtering
     if (search) {
       const q = (search as string).toLowerCase();
@@ -96,6 +151,15 @@ export async function discoverRestaurants(req: Request, res: Response, next: Nex
       const cQuery = (cuisine as string).toLowerCase();
       restaurants = restaurants.filter((r) =>
         r.cuisine_types.some((c: string) => c.toLowerCase() === cQuery)
+      );
+    }
+
+    if (tag) {
+      const tQuery = (tag as string).toLowerCase();
+      restaurants = restaurants.filter(
+        (r) =>
+          Array.isArray(r.sample_items) &&
+          r.sample_items.some((it: any) => Array.isArray(it.tags) && it.tags.some((t: string) => t.toLowerCase() === tQuery))
       );
     }
 
@@ -122,9 +186,9 @@ export async function discoverRestaurants(req: Request, res: Response, next: Nex
 export async function getRestaurantDetail(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
-    const { lat, lng } = req.query;
+    const { lat, lng, tag } = req.query;
 
-    const restRes = await query('SELECT * FROM restaurants WHERE id = $1', [id]);
+    const restRes = await query('SELECT * FROM restaurants WHERE id = $1 AND deleted_at IS NULL', [id]);
     if (restRes.rows.length === 0) {
       res.status(404).json({ success: false, message: 'Restaurant not found' });
       return;
@@ -137,19 +201,36 @@ export async function getRestaurantDetail(req: Request, res: Response, next: Nex
     const userLng = lng ? parseFloat(lng as string) : restaurant.longitude;
     const distanceKm = calculateDistanceKm(restaurant.latitude, restaurant.longitude, userLat, userLng);
     const isWithinRadius = distanceKm <= restaurant.delivery_radius_km;
-    const isCurrentlyOrderable = restaurant.is_approved && restaurant.is_online && restaurant.is_open && isWithinRadius;
+    const isCurrentlyOrderable = restaurant.is_approved && restaurant.is_online && restaurant.is_open && !restaurant.deleted_at && isWithinRadius;
     const etaMinutes = calculateEtaMinutes(distanceKm, 20);
 
-    // Fetch categories and food items
+    // Fetch categories and food items with tags
     const catRes = await query(
       `SELECT * FROM categories WHERE restaurant_id = $1 AND is_active = true ORDER BY display_order ASC`,
       [id]
     );
 
     const foodRes = await query(
-      `SELECT * FROM food_items WHERE restaurant_id = $1 ORDER BY is_available DESC, created_at ASC`,
+      `SELECT fi.*,
+              COALESCE((
+                SELECT json_agg(mt.name ORDER BY mt.name)
+                FROM food_item_tags fit
+                JOIN menu_tags mt ON mt.id = fit.tag_id
+                WHERE fit.food_item_id = fi.id
+              ), '[]'::json) as tags
+       FROM food_items fi
+       WHERE fi.restaurant_id = $1 AND fi.deleted_at IS NULL
+       ORDER BY fi.is_available DESC, fi.created_at ASC`,
       [id]
     );
+
+    let menuItems = foodRes.rows;
+    if (tag) {
+      const tQuery = (tag as string).toLowerCase();
+      menuItems = menuItems.filter(
+        (m: any) => Array.isArray(m.tags) && m.tags.some((t: string) => t.toLowerCase() === tQuery)
+      );
+    }
 
     // Fetch active coupons for this restaurant or platform-wide
     const couponRes = await query(
@@ -170,7 +251,7 @@ export async function getRestaurantDetail(req: Request, res: Response, next: Nex
         etaMinutes,
       },
       categories: catRes.rows,
-      menuItems: foodRes.rows,
+      menuItems,
       offers: couponRes.rows,
     });
   } catch (err) {
@@ -306,27 +387,35 @@ export async function addFoodItem(req: Request, res: Response, next: NextFunctio
 
     const data = foodItemSchema.parse(req.body);
     const itemId = 'food-' + uuidv4().substring(0, 8);
+    const img = data.imageUrl || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=500&auto=format&fit=crop';
 
-    await query(
-      `INSERT INTO food_items (
-        id, restaurant_id, category_id, name, description, price, is_veg, is_available, image_url, preparation_time_minutes
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [
-        itemId,
-        restRes.rows[0].id,
-        data.categoryId || null,
-        data.name,
-        data.description || null,
-        data.price,
-        data.isVeg,
-        data.isAvailable,
-        data.imageUrl || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=500&auto=format&fit=crop',
-        data.preparationTimeMinutes,
-      ]
-    );
+    const createdItem = await transaction(async (client) => {
+      const insRes = await client.query(
+        `INSERT INTO food_items (
+          id, restaurant_id, category_id, name, description, price, is_veg, dietary_label,
+          is_available, image_url, image, preparation_time_minutes, prep_time_minutes
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $11)
+        RETURNING *`,
+        [
+          itemId,
+          restRes.rows[0].id,
+          data.categoryId || null,
+          data.name,
+          data.description || null,
+          data.price,
+          data.isVeg,
+          data.isVeg ? 'VEG' : 'NON_VEG',
+          data.isAvailable,
+          img,
+          data.preparationTimeMinutes,
+        ]
+      );
 
-    const created = await query('SELECT * FROM food_items WHERE id = $1', [itemId]);
-    res.status(201).json({ success: true, message: 'Menu item created', item: created.rows[0] });
+      const resolvedTags = await syncFoodItemTags(client, itemId, data.tags);
+      return { ...insRes.rows[0], tags: resolvedTags };
+    });
+
+    res.status(201).json({ success: true, message: 'Menu item created', item: createdItem });
   } catch (err) {
     next(err);
   }
@@ -343,32 +432,42 @@ export async function updateFoodItem(req: Request, res: Response, next: NextFunc
 
     const data = foodItemSchema.parse(req.body);
 
-    const result = await query(
-      `UPDATE food_items
-       SET category_id = $1, name = $2, description = $3, price = $4, is_veg = $5,
-           is_available = $6, image_url = $7, preparation_time_minutes = $8, updated_at = NOW()
-       WHERE id = $9 AND restaurant_id = $10
-       RETURNING *`,
-      [
-        data.categoryId || null,
-        data.name,
-        data.description || null,
-        data.price,
-        data.isVeg,
-        data.isAvailable,
-        data.imageUrl || null,
-        data.preparationTimeMinutes,
-        id,
-        restRes.rows[0].id,
-      ]
-    );
+    const updatedItem = await transaction(async (client) => {
+      const result = await client.query(
+        `UPDATE food_items
+         SET category_id = $1, name = $2, description = $3, price = $4, is_veg = $5,
+             is_available = $6, image_url = $7, image = COALESCE($7, image),
+             preparation_time_minutes = $8, prep_time_minutes = $8, updated_at = NOW()
+         WHERE id = $9 AND restaurant_id = $10 AND deleted_at IS NULL
+         RETURNING *`,
+        [
+          data.categoryId || null,
+          data.name,
+          data.description || null,
+          data.price,
+          data.isVeg,
+          data.isAvailable,
+          data.imageUrl || null,
+          data.preparationTimeMinutes,
+          id,
+          restRes.rows[0].id,
+        ]
+      );
 
-    if (result.rows.length === 0) {
+      if (result.rows.length === 0) {
+        return null;
+      }
+
+      const resolvedTags = await syncFoodItemTags(client, id, data.tags);
+      return { ...result.rows[0], tags: resolvedTags };
+    });
+
+    if (!updatedItem) {
       res.status(404).json({ success: false, message: 'Food item not found or unauthorized' });
       return;
     }
 
-    res.json({ success: true, message: 'Food item updated', item: result.rows[0] });
+    res.json({ success: true, message: 'Food item updated', item: updatedItem });
   } catch (err) {
     next(err);
   }
@@ -383,10 +482,12 @@ export async function deleteFoodItem(req: Request, res: Response, next: NextFunc
       return;
     }
 
-    await query('DELETE FROM food_items WHERE id = $1 AND restaurant_id = $2', [
-      id,
-      restRes.rows[0].id,
-    ]);
+    await query(
+      `UPDATE food_items
+       SET deleted_at = NOW(), is_available = false, updated_at = NOW()
+       WHERE id = $1 AND restaurant_id = $2 AND deleted_at IS NULL`,
+      [id, restRes.rows[0].id]
+    );
 
     res.json({ success: true, message: 'Food item removed' });
   } catch (err) {
@@ -438,32 +539,42 @@ export async function updateOrderStatusByRestaurant(req: Request, res: Response,
 
     const rest = restRes.rows[0];
 
-    const orderRes = await query('SELECT * FROM orders WHERE id = $1 AND restaurant_id = $2', [
-      id,
-      rest.id,
-    ]);
+    const order = await transaction(async (client) => {
+      const orderRes = await client.query('SELECT * FROM orders WHERE id = $1 AND restaurant_id = $2 FOR UPDATE', [
+        id,
+        rest.id,
+      ]);
 
-    if (orderRes.rows.length === 0) {
-      res.status(404).json({ success: false, message: 'Order not found' });
-      return;
-    }
+      if (orderRes.rows.length === 0) {
+        const err: any = new Error('Order not found');
+        err.statusCode = 404;
+        throw err;
+      }
 
-    const order = orderRes.rows[0];
+      const currentOrder = orderRes.rows[0];
+      validateOrderTransition(currentOrder.status, status);
 
-    // Allowed restaurant transitions:
-    // PLACED/CONFIRMED -> PREPARING
-    // PREPARING -> READY_FOR_PICKUP
-    // CONFIRMED/PREPARING -> CANCELLED
-    validateOrderTransition(order.status, status);
+      await client.query(
+        `UPDATE orders
+         SET status = $1,
+             order_status = $1,
+             cancellation_reason = COALESCE($2, cancellation_reason),
+             cancelled_at = CASE WHEN $1::varchar = 'CANCELLED' THEN COALESCE(cancelled_at, NOW()) ELSE cancelled_at END,
+             updated_at = NOW()
+         WHERE id = $3`,
+        [status, reason || null, id]
+      );
 
-    await query(
-      `UPDATE orders
-       SET status = $1,
-           cancellation_reason = COALESCE($2, cancellation_reason),
-           updated_at = NOW()
-       WHERE id = $3`,
-      [status, reason || null, id]
-    );
+      await recordOrderStatusHistory(client, {
+        orderId: id,
+        fromStatus: currentOrder.status,
+        toStatus: status,
+        actorId: req.user!.id,
+        reason: reason || `Restaurant updated status to ${status}`,
+      });
+
+      return currentOrder;
+    });
 
     // Notify customer
     await sendNotification({

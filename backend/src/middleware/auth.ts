@@ -5,7 +5,7 @@ import { config } from '../config/env.js';
 export interface AuthUser {
   id: string;
   email: string;
-  role: 'CUSTOMER' | 'RESTAURANT_OWNER' | 'DELIVERY_PARTNER' | 'ADMIN';
+  role: 'CUSTOMER' | 'RESTAURANT_OWNER' | 'DELIVERY_PARTNER' | 'ADMIN' | 'SUPPORT';
   name: string;
 }
 

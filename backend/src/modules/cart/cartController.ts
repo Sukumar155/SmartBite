@@ -56,10 +56,13 @@ export async function getCart(req: Request, res: Response, next: NextFunction) {
       [cart.id]
     );
 
-    // Calculate distance if address provided
+    // Calculate distance if address provided (ownership-checked)
     let distanceKm = 2.5;
     if (addressId) {
-      const addrRes = await query('SELECT latitude, longitude FROM user_addresses WHERE id = $1', [addressId]);
+      let addrRes = await query('SELECT latitude, longitude FROM user_addresses WHERE id = $1 AND user_id = $2', [addressId, userId]);
+      if (addrRes.rows.length === 0) {
+        addrRes = await query('SELECT latitude, longitude FROM addresses WHERE id = $1 AND user_id = $2', [addressId, userId]);
+      }
       if (addrRes.rows.length > 0 && restaurant) {
         distanceKm = calculateDistanceKm(
           restaurant.latitude,

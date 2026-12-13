@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  listMenuTags,
   discoverRestaurants,
   getRestaurantDetail,
   getOperatorRestaurant,
@@ -18,9 +19,9 @@ import { requireRole } from '../../middleware/roleGuard.js';
 
 const router = Router();
 
-// Public / Customer Discovery
+// Public / Customer Discovery (static paths before /:id)
+router.get('/tags', listMenuTags);
 router.get('/discover', discoverRestaurants);
-router.get('/:id', getRestaurantDetail);
 
 // Protected Restaurant Operator routes
 router.get('/operator/me', authenticate, requireRole(['RESTAURANT_OWNER', 'ADMIN']), getOperatorRestaurant);
@@ -35,5 +36,8 @@ router.post('/operator/categories', authenticate, requireRole(['RESTAURANT_OWNER
 router.post('/operator/items', authenticate, requireRole(['RESTAURANT_OWNER']), addFoodItem);
 router.put('/operator/items/:id', authenticate, requireRole(['RESTAURANT_OWNER']), updateFoodItem);
 router.delete('/operator/items/:id', authenticate, requireRole(['RESTAURANT_OWNER']), deleteFoodItem);
+
+// Dynamic restaurant detail route last
+router.get('/:id', getRestaurantDetail);
 
 export default router;

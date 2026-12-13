@@ -1,5 +1,7 @@
+import crypto from 'crypto';
 import request from 'supertest';
 import app from '../src/app';
+import { config } from '../src/config/env';
 import { runMigrations } from '../src/db/migrate';
 import { seedDatabase } from '../src/db/seed';
 
@@ -131,14 +133,20 @@ describe('SmartBite API End-to-End & Role Security Integration Tests', () => {
   });
 
   it('6. Payment Verification: Valid signature confirms order', async () => {
-    // Create COD order to test simple lifecycle or test payment verification
+    const gatewayOrderId = 'order_rzp_mock_12345';
+    const gatewayPaymentId = 'pay_rzp_mock_67890';
+    const validSignature = crypto
+      .createHmac('sha256', config.razorpay.keySecret)
+      .update(`${gatewayOrderId}|${gatewayPaymentId}`)
+      .digest('hex');
+
     const verifyRes = await request(app)
       .post('/api/payments/verify')
       .set('Authorization', `Bearer ${customerToken}`)
       .send({
-        gatewayOrderId: 'order_rzp_mock_12345',
-        gatewayPaymentId: 'pay_rzp_mock_67890',
-        gatewaySignature: 'mock_sig_valid_123',
+        gatewayOrderId,
+        gatewayPaymentId,
+        gatewaySignature: validSignature,
       });
 
     expect(verifyRes.status).toBe(200);

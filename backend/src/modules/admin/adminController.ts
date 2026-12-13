@@ -213,9 +213,11 @@ export async function getAllPartnersAdmin(req: Request, res: Response, next: Nex
   try {
     const result = await query(`
       SELECT u.id, u.name, u.email, u.phone, u.is_verified, u.is_blocked, u.created_at,
+             dp.id as partner_profile_id, dp.vehicle_type, dp.verification_status, dp.is_available, dp.service_area,
              (SELECT COUNT(*) FROM delivery_assignments da WHERE da.delivery_partner_id = u.id AND da.status = 'COMPLETED') as completed_deliveries,
              (SELECT COALESCE(SUM(da.estimated_earnings), 0) FROM delivery_assignments da WHERE da.delivery_partner_id = u.id AND da.status = 'COMPLETED') as total_earnings
       FROM users u
+      LEFT JOIN delivery_partners dp ON dp.user_id = u.id
       WHERE u.role = 'DELIVERY_PARTNER'
       ORDER BY u.created_at DESC
     `);
@@ -231,17 +233,36 @@ export async function verifyPartnerAdmin(req: Request, res: Response, next: Next
     const { id } = req.params;
     const { isVerified, reason } = req.body;
 
-    const result = await query(
-      'UPDATE users SET is_verified = $1, updated_at = NOW() WHERE id = $2 AND role = \'DELIVERY_PARTNER\' RETURNING id, name, is_verified',
-      [Boolean(isVerified), id]
-    );
+    const partner = await transaction(async (client) => {
+      const result = await client.query(
+        `UPDATE users SET is_verified = $1, updated_at = NOW()
+         WHERE id = $2 AND role = 'DELIVERY_PARTNER'
+         RETURNING id, name, is_verified`,
+        [Boolean(isVerified), id]
+      );
 
-    if (result.rows.length === 0) {
+      if (result.rows.length === 0) {
+        return null;
+      }
+
+      const verificationStatus = isVerified ? 'VERIFIED' : 'REJECTED';
+      await client.query(
+        `INSERT INTO delivery_partners (id, user_id, vehicle_type, verification_status, is_available, created_at, updated_at)
+         VALUES ($1, $2, 'BIKE', $3, $4, NOW(), NOW())
+         ON CONFLICT (user_id) DO UPDATE
+         SET verification_status = EXCLUDED.verification_status,
+             is_available = CASE WHEN EXCLUDED.verification_status = 'VERIFIED' THEN delivery_partners.is_available ELSE false END,
+             updated_at = NOW()`,
+        ['dp-' + id.replace(/^u-/, ''), id, verificationStatus, Boolean(isVerified)]
+      );
+
+      return result.rows[0];
+    });
+
+    if (!partner) {
       res.status(404).json({ success: false, message: 'Delivery partner not found' });
       return;
     }
-
-    const partner = result.rows[0];
 
     await logAuditEvent({
       actorId: req.user!.id,

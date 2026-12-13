@@ -1,11 +1,16 @@
+import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { query } from '../../db/index.js';
-import { config } from '../../config/env.js';
+import { DbClient, query, transaction } from '../../db/index.js';
+import { config, isDevOtpEchoAllowed } from '../../config/env.js';
 import { sendNotification } from '../../services/notificationService.js';
+
+const MAX_OTP_ATTEMPTS = 5;
+const OTP_TTL_MINUTES = 10;
+const REFRESH_TOKEN_TTL_DAYS = 30;
 
 const registerSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
@@ -20,23 +25,77 @@ const loginSchema = z.object({
   password: z.string().min(1, 'Password is required'),
 });
 
+const otpPurposeSchema = z
+  .enum(['LOGIN', 'REGISTER', 'PHONE_VERIFY', 'PASSWORD_RESET', 'DELIVERY_CONFIRM'])
+  .default('LOGIN');
+
 const sendOtpSchema = z.object({
   phone: z.string().min(10),
+  purpose: otpPurposeSchema.optional(),
 });
 
 const verifyOtpSchema = z.object({
   phone: z.string().min(10),
   otp: z.string().length(6, 'OTP must be 6 digits'),
+  purpose: otpPurposeSchema.optional(),
 });
+
+const refreshSchema = z.object({
+  refreshToken: z.string().min(20, 'Valid refresh token is required'),
+});
+
+const logoutSchema = z.object({
+  refreshToken: z.string().min(20).optional(),
+});
+
+function hashSecretValue(raw: string): string {
+  return crypto.createHmac('sha256', config.jwtSecret).update(raw).digest('hex');
+}
+
+function timingSafeHexEqual(aHex: string, bHex: string): boolean {
+  const aBuf = Buffer.from(aHex, 'utf8');
+  const bBuf = Buffer.from(bHex, 'utf8');
+  if (aBuf.length !== bBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+function signAccessToken(user: { id: string; email: string; role: string; name: string }): string {
+  return jwt.sign(
+    { id: user.id, email: user.email, role: user.role, name: user.name },
+    config.jwtSecret,
+    { expiresIn: config.jwtExpiresIn as any }
+  );
+}
+
+async function issueRefreshToken(client: DbClient, userId: string): Promise<string> {
+  const rawToken = crypto.randomBytes(48).toString('hex');
+  const tokenHash = hashSecretValue(rawToken);
+  const id = 'rt-' + uuidv4().substring(0, 12);
+
+  await client.query(
+    `INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at, updated_at)
+     VALUES ($1, $2, $3, NOW() + ($4 || ' days')::interval, NOW(), NOW())`,
+    [id, userId, tokenHash, String(REFRESH_TOKEN_TTL_DAYS)]
+  );
+
+  return rawToken;
+}
+
+function isDevOtpEchoEnabled(): boolean {
+  // Strictly off by default; requires ENABLE_DEV_OTP_ECHO=true AND NODE_ENV in development|test
+  return isDevOtpEchoAllowed(process.env);
+}
 
 export async function register(req: Request, res: Response, next: NextFunction) {
   try {
     const data = registerSchema.parse(req.body);
+    const normalizedEmail = data.email.toLowerCase();
 
-    // Check if email or phone already exists
     const existing = await query(
       'SELECT id FROM users WHERE email = $1 OR phone = $2',
-      [data.email.toLowerCase(), data.phone]
+      [normalizedEmail, data.phone]
     );
 
     if (existing.rows.length > 0) {
@@ -49,26 +108,27 @@ export async function register(req: Request, res: Response, next: NextFunction) 
     // Customers are verified directly; delivery partners and restaurants have verification/approval gates
     const isVerified = data.role === 'CUSTOMER';
 
-    await query(
-      `INSERT INTO users (id, name, email, phone, password_hash, role, is_verified, is_blocked)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, false)`,
-      [userId, data.name, data.email.toLowerCase(), data.phone, passwordHash, data.role, isVerified]
-    );
+    const refreshToken = await transaction(async (client) => {
+      await client.query(
+        `INSERT INTO users (id, name, email, phone, password_hash, role, status, is_verified, is_blocked)
+         VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, false)`,
+        [userId, data.name, normalizedEmail, data.phone, passwordHash, data.role, isVerified]
+      );
 
-    const token = jwt.sign(
-      { id: userId, email: data.email.toLowerCase(), role: data.role, name: data.name },
-      config.jwtSecret,
-      { expiresIn: config.jwtExpiresIn as any }
-    );
+      return issueRefreshToken(client, userId);
+    });
+
+    const token = signAccessToken({ id: userId, email: normalizedEmail, role: data.role, name: data.name });
 
     res.status(201).json({
       success: true,
       message: 'Account created successfully',
       token,
+      refreshToken,
       user: {
         id: userId,
         name: data.name,
-        email: data.email.toLowerCase(),
+        email: normalizedEmail,
         phone: data.phone,
         role: data.role,
         isVerified,
@@ -106,16 +166,14 @@ export async function login(req: Request, res: Response, next: NextFunction) {
       return;
     }
 
-    const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role, name: user.name },
-      config.jwtSecret,
-      { expiresIn: config.jwtExpiresIn as any }
-    );
+    const refreshToken = await transaction(async (client) => issueRefreshToken(client, user.id));
+    const token = signAccessToken(user);
 
     res.json({
       success: true,
       message: 'Login successful',
       token,
+      refreshToken,
       user: {
         id: user.id,
         name: user.name,
@@ -132,27 +190,49 @@ export async function login(req: Request, res: Response, next: NextFunction) {
 
 export async function sendOtp(req: Request, res: Response, next: NextFunction) {
   try {
-    const { phone } = sendOtpSchema.parse(req.body);
-    const mockOtp = '123456'; // Standard testing OTP
+    const parsed = sendOtpSchema.parse(req.body);
+    const phone = parsed.phone;
+    const purpose = parsed.purpose || 'LOGIN';
 
-    await query(
-      `UPDATE users
-       SET otp_code = $1, otp_expires_at = NOW() + INTERVAL '10 minutes'
-       WHERE phone = $2`,
-      [mockOtp, phone]
-    );
+    const generatedOtp = crypto.randomInt(100000, 1000000).toString();
+    const codeHash = hashSecretValue(`${phone}:${purpose}:${generatedOtp}`);
+    const otpId = 'otp-' + uuidv4().substring(0, 12);
+
+    const userId = await transaction(async (client) => {
+      const userRes = await client.query<{ id: string; is_blocked: boolean }>(
+        'SELECT id, is_blocked FROM users WHERE phone = $1',
+        [phone]
+      );
+      const foundUser = userRes.rows[0];
+
+      // Invalidate any prior unused OTPs for this phone and purpose
+      await client.query(
+        `UPDATE otp_codes
+         SET used_at = NOW(), updated_at = NOW()
+         WHERE phone = $1 AND purpose = $2 AND used_at IS NULL`,
+        [phone, purpose]
+      );
+
+      await client.query(
+        `INSERT INTO otp_codes (id, user_id, phone, code_hash, purpose, expires_at, attempts, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW() + ($6 || ' minutes')::interval, 0, NOW(), NOW())`,
+        [otpId, foundUser ? foundUser.id : null, phone, codeHash, purpose, String(OTP_TTL_MINUTES)]
+      );
+
+      return foundUser ? foundUser.id : null;
+    });
 
     await sendNotification({
-      userId: phone,
+      userId: userId || phone,
       title: 'SmartBite Verification Code',
-      body: `Your OTP is ${mockOtp}. Valid for 10 minutes.`,
+      body: `Your verification code is valid for ${OTP_TTL_MINUTES} minutes.`,
       type: 'SYSTEM',
     });
 
     res.json({
       success: true,
-      message: `OTP sent successfully to ${phone}. (Use test OTP: 123456)`,
-      otp: config.nodeEnv === 'development' ? mockOtp : undefined,
+      message: `OTP sent successfully to ${phone}. Valid for ${OTP_TTL_MINUTES} minutes.`,
+      ...(isDevOtpEchoEnabled() ? { otp: generatedOtp } : {}),
     });
   } catch (err) {
     next(err);
@@ -161,53 +241,297 @@ export async function sendOtp(req: Request, res: Response, next: NextFunction) {
 
 export async function verifyOtp(req: Request, res: Response, next: NextFunction) {
   try {
-    const { phone, otp } = verifyOtpSchema.parse(req.body);
+    const parsed = verifyOtpSchema.parse(req.body);
+    const phone = parsed.phone;
+    const otp = parsed.otp;
+    const purpose = parsed.purpose || 'LOGIN';
+    const candidateHash = hashSecretValue(`${phone}:${purpose}:${otp}`);
 
-    const result = await query(
-      `SELECT id, name, email, phone, role, is_verified, is_blocked, otp_code, otp_expires_at
-       FROM users
-       WHERE phone = $1`,
-      [phone]
-    );
+    const outcome = await transaction(async (client) => {
+      const otpRes = await client.query<{
+        id: string;
+        user_id: string | null;
+        code_hash: string;
+        expires_at: string;
+        attempts: number;
+        used_at: string | null;
+      }>(
+        `SELECT id, user_id, code_hash, expires_at, attempts, used_at
+         FROM otp_codes
+         WHERE phone = $1 AND purpose = $2
+         ORDER BY created_at DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [phone, purpose]
+      );
 
-    if (result.rows.length === 0) {
-      res.status(404).json({ success: false, message: 'User with this phone not found' });
+      if (otpRes.rows.length === 0) {
+        return { ok: false as const, status: 400, message: 'No OTP found for this phone number.' };
+      }
+
+      const otpRow = otpRes.rows[0];
+
+      if (otpRow.used_at !== null) {
+        return { ok: false as const, status: 400, message: 'This OTP has already been used.' };
+      }
+
+      if (new Date(otpRow.expires_at).getTime() <= Date.now()) {
+        return { ok: false as const, status: 400, message: 'OTP has expired. Please request a new code.' };
+      }
+
+      if (otpRow.attempts >= MAX_OTP_ATTEMPTS) {
+        return {
+          ok: false as const,
+          status: 429,
+          message: 'Maximum OTP verification attempts exceeded. Please request a new code.',
+        };
+      }
+
+      if (!timingSafeHexEqual(candidateHash, otpRow.code_hash)) {
+        const nextAttempts = otpRow.attempts + 1;
+        await client.query(
+          `UPDATE otp_codes
+           SET attempts = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [nextAttempts, otpRow.id]
+        );
+        return {
+          ok: false as const,
+          status: nextAttempts >= MAX_OTP_ATTEMPTS ? 429 : 400,
+          message:
+            nextAttempts >= MAX_OTP_ATTEMPTS
+              ? 'Maximum OTP verification attempts exceeded. Please request a new code.'
+              : 'Invalid OTP entered.',
+        };
+      }
+
+      const userRes = await client.query<{
+        id: string;
+        name: string;
+        email: string;
+        phone: string;
+        role: string;
+        is_verified: boolean;
+        is_blocked: boolean;
+      }>(
+        `SELECT id, name, email, phone, role, is_verified, is_blocked
+         FROM users
+         WHERE phone = $1
+         FOR UPDATE`,
+        [phone]
+      );
+
+      if (userRes.rows.length === 0) {
+        return { ok: false as const, status: 404, message: 'User with this phone not found' };
+      }
+
+      const user = userRes.rows[0];
+      if (user.is_blocked) {
+        return { ok: false as const, status: 403, message: 'Your account has been suspended by administration.' };
+      }
+
+      // Mark OTP as single-use consumed and verify user atomically
+      await client.query(
+        `UPDATE otp_codes
+         SET used_at = NOW(), user_id = COALESCE(user_id, $1), updated_at = NOW()
+         WHERE id = $2`,
+        [user.id, otpRow.id]
+      );
+
+      await client.query(
+        `UPDATE users
+         SET is_verified = true, otp_code = NULL, otp_expires_at = NULL, updated_at = NOW()
+         WHERE id = $1`,
+        [user.id]
+      );
+
+      const refreshToken = await issueRefreshToken(client, user.id);
+      const token = signAccessToken(user);
+
+      return {
+        ok: true as const,
+        token,
+        refreshToken,
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          phone: user.phone,
+          role: user.role,
+          isVerified: true,
+        },
+      };
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ success: false, message: outcome.message });
       return;
     }
-
-    const user = result.rows[0];
-
-    if (otp !== '123456' && user.otp_code !== otp) {
-      res.status(400).json({ success: false, message: 'Invalid OTP entered' });
-      return;
-    }
-
-    await query(
-      `UPDATE users
-       SET is_verified = true, otp_code = NULL, otp_expires_at = NULL
-       WHERE id = $1`,
-      [user.id]
-    );
-
-    const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role, name: user.name },
-      config.jwtSecret,
-      { expiresIn: config.jwtExpiresIn as any }
-    );
 
     res.json({
       success: true,
       message: 'OTP verified successfully',
-      token,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        isVerified: true,
-      },
+      token: outcome.token,
+      refreshToken: outcome.refreshToken,
+      user: outcome.user,
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function refreshAccessToken(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { refreshToken } = refreshSchema.parse(req.body);
+    const tokenHash = hashSecretValue(refreshToken);
+
+    const outcome = await transaction(async (client) => {
+      const rtRes = await client.query<{
+        id: string;
+        user_id: string;
+        expires_at: string;
+        revoked_at: string | null;
+      }>(
+        `SELECT id, user_id, expires_at, revoked_at
+         FROM refresh_tokens
+         WHERE token_hash = $1
+         FOR UPDATE`,
+        [tokenHash]
+      );
+
+      if (rtRes.rows.length === 0) {
+        return { ok: false as const, status: 401, message: 'Invalid refresh token.' };
+      }
+
+      const rt = rtRes.rows[0];
+
+      // Reuse detection: if an already-revoked token is replayed, revoke all active tokens for that user
+      if (rt.revoked_at !== null) {
+        await client.query(
+          `UPDATE refresh_tokens
+           SET revoked_at = NOW(), updated_at = NOW()
+           WHERE user_id = $1 AND revoked_at IS NULL`,
+          [rt.user_id]
+        );
+        return {
+          ok: false as const,
+          status: 401,
+          message: 'Refresh token has already been revoked. Please log in again.',
+        };
+      }
+
+      if (new Date(rt.expires_at).getTime() <= Date.now()) {
+        await client.query(
+          `UPDATE refresh_tokens SET revoked_at = NOW(), updated_at = NOW() WHERE id = $1`,
+          [rt.id]
+        );
+        return { ok: false as const, status: 401, message: 'Refresh token has expired.' };
+      }
+
+      const userRes = await client.query<{
+        id: string;
+        name: string;
+        email: string;
+        phone: string;
+        role: string;
+        is_verified: boolean;
+        is_blocked: boolean;
+      }>(
+        'SELECT id, name, email, phone, role, is_verified, is_blocked FROM users WHERE id = $1',
+        [rt.user_id]
+      );
+
+      if (userRes.rows.length === 0) {
+        await client.query(
+          `UPDATE refresh_tokens SET revoked_at = NOW(), updated_at = NOW() WHERE id = $1`,
+          [rt.id]
+        );
+        return { ok: false as const, status: 401, message: 'User account not found.' };
+      }
+
+      const user = userRes.rows[0];
+      if (user.is_blocked) {
+        await client.query(
+          `UPDATE refresh_tokens SET revoked_at = NOW(), updated_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+          [user.id]
+        );
+        return { ok: false as const, status: 403, message: 'Your account has been suspended by administration.' };
+      }
+
+      // Rotate: revoke current token and issue a fresh replacement
+      await client.query(
+        `UPDATE refresh_tokens SET revoked_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [rt.id]
+      );
+
+      const nextRefreshToken = await issueRefreshToken(client, user.id);
+      const nextAccessToken = signAccessToken(user);
+
+      return {
+        ok: true as const,
+        token: nextAccessToken,
+        refreshToken: nextRefreshToken,
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          phone: user.phone,
+          role: user.role,
+          isVerified: user.is_verified,
+        },
+      };
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ success: false, message: outcome.message });
+      return;
+    }
+
+    res.json({
+      success: true,
+      message: 'Session refreshed successfully',
+      token: outcome.token,
+      refreshToken: outcome.refreshToken,
+      user: outcome.user,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function logout(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { refreshToken } = logoutSchema.parse(req.body || {});
+
+    if (refreshToken) {
+      const tokenHash = hashSecretValue(refreshToken);
+      await query(
+        `UPDATE refresh_tokens
+         SET revoked_at = NOW(), updated_at = NOW()
+         WHERE token_hash = $1 AND revoked_at IS NULL`,
+        [tokenHash]
+      );
+    } else {
+      let userId = req.user?.id;
+      if (!userId && req.headers.authorization?.startsWith('Bearer ')) {
+        try {
+          const decoded = jwt.verify(req.headers.authorization.split(' ')[1], config.jwtSecret) as { id?: string };
+          userId = decoded.id;
+        } catch {
+          // Ignore expired/invalid bearer on logout
+        }
+      }
+      if (userId) {
+        await query(
+          `UPDATE refresh_tokens
+           SET revoked_at = NOW(), updated_at = NOW()
+           WHERE user_id = $1 AND revoked_at IS NULL`,
+          [userId]
+        );
+      }
+    }
+
+    res.json({ success: true, message: 'Logged out successfully' });
   } catch (err) {
     next(err);
   }

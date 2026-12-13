@@ -5,22 +5,41 @@ import { query, transaction } from '../../db/index.js';
 import { validateOrderTransition, OrderStatus } from '../../utils/stateMachine.js';
 import { interpolateCoordinates } from '../../services/locationService.js';
 import { sendNotification } from '../../services/notificationService.js';
+import { recordOrderStatusHistory } from '../../services/orderHistoryService.js';
 
 const updateLocationSchema = z.object({
-  latitude: z.number(),
-  longitude: z.number(),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
   heading: z.number().optional(),
-  speed: z.number().optional(),
-  progressRatio: z.number().min(0).max(1).optional(), // 0.0 to 1.0 for simulated GPS tracking
+  speed: z.number().min(0).optional(),
+  progressRatio: z.number().min(0).max(1).optional(),
+});
+
+const partnerProfileSchema = z.object({
+  vehicleType: z.enum(['BIKE', 'SCOOTER', 'BICYCLE', 'EV', 'CAR']),
+  serviceArea: z.string().min(2).max(150).optional(),
+  isAvailable: z.boolean().optional(),
 });
 
 export async function getAvailableFeed(req: Request, res: Response, next: NextFunction) {
   try {
     const partnerId = req.user!.id;
 
-    // Rule: Verification gate check
-    const userRes = await query('SELECT is_verified FROM users WHERE id = $1', [partnerId]);
-    if (userRes.rows.length === 0 || !userRes.rows[0].is_verified) {
+    // Verification gate check across users + delivery_partners
+    const partnerRes = await query(
+      `SELECT u.is_verified, dp.id as dp_id, dp.vehicle_type, dp.verification_status, dp.is_available, dp.service_area
+       FROM users u
+       LEFT JOIN delivery_partners dp ON dp.user_id = u.id
+       WHERE u.id = $1`,
+      [partnerId]
+    );
+    const partnerRow = partnerRes.rows[0];
+    const isPartnerVerified =
+      partnerRow &&
+      partnerRow.is_verified &&
+      (!partnerRow.dp_id || partnerRow.verification_status === 'VERIFIED');
+
+    if (!isPartnerVerified) {
       res.status(403).json({
         success: false,
         isVerified: false,
@@ -52,13 +71,24 @@ export async function getAvailableFeed(req: Request, res: Response, next: NextFu
        FROM delivery_assignments da
        JOIN orders o ON o.id = da.order_id
        JOIN restaurants r ON r.id = o.restaurant_id
-       WHERE da.status = 'REQUESTED' AND o.status IN ('CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP')
+       WHERE da.status = 'REQUESTED'
+         AND o.delivery_partner_id IS NULL
+         AND o.status IN ('CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP')
        ORDER BY da.created_at DESC`
     );
 
     res.json({
       success: true,
       isVerified: true,
+      partnerProfile: partnerRow.dp_id
+        ? {
+            id: partnerRow.dp_id,
+            vehicleType: partnerRow.vehicle_type,
+            verificationStatus: partnerRow.verification_status,
+            isAvailable: partnerRow.is_available,
+            serviceArea: partnerRow.service_area,
+          }
+        : null,
       activeOrder: activeRes.rows.length > 0 ? activeRes.rows[0] : null,
       feed: openFeedRes.rows,
     });
@@ -67,54 +97,196 @@ export async function getAvailableFeed(req: Request, res: Response, next: NextFu
   }
 }
 
-export async function acceptDelivery(req: Request, res: Response, next: NextFunction) {
+export async function getPartnerProfile(req: Request, res: Response, next: NextFunction) {
   try {
-    const { assignmentId } = req.params;
-    const partnerId = req.user!.id;
+    const userId = req.user!.id;
+    const result = await query(
+      `SELECT dp.*, u.name, u.email, u.phone, u.is_verified
+       FROM users u
+       LEFT JOIN delivery_partners dp ON dp.user_id = u.id
+       WHERE u.id = $1`,
+      [userId]
+    );
 
-    // Verification check
-    const userRes = await query('SELECT is_verified FROM users WHERE id = $1', [partnerId]);
-    if (!userRes.rows[0]?.is_verified) {
-      res.status(403).json({ success: false, message: 'Only verified delivery partners can accept orders.' });
+    if (result.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Delivery partner not found' });
       return;
     }
 
+    res.json({ success: true, profile: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function upsertPartnerProfile(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.user!.id;
+    const data = partnerProfileSchema.parse(req.body);
+
+    const profile = await transaction(async (client) => {
+      const userRes = await client.query<{ is_verified: boolean }>(
+        'SELECT is_verified FROM users WHERE id = $1',
+        [userId]
+      );
+      if (userRes.rows.length === 0) {
+        const err: any = new Error('User not found');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      const defaultVerification = userRes.rows[0].is_verified ? 'VERIFIED' : 'PENDING';
+      const dpId = 'dp-' + userId.replace(/^u-/, '');
+
+      const upRes = await client.query(
+        `INSERT INTO delivery_partners (id, user_id, vehicle_type, verification_status, is_available, service_area, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+         ON CONFLICT (user_id) DO UPDATE
+         SET vehicle_type = EXCLUDED.vehicle_type,
+             service_area = COALESCE(EXCLUDED.service_area, delivery_partners.service_area),
+             is_available = COALESCE($7, delivery_partners.is_available),
+             updated_at = NOW()
+         RETURNING *`,
+        [
+          dpId,
+          userId,
+          data.vehicleType,
+          defaultVerification,
+          data.isAvailable ?? false,
+          data.serviceArea || null,
+          data.isAvailable ?? null,
+        ]
+      );
+      return upRes.rows[0];
+    });
+
+    res.json({ success: true, profile });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function acceptDelivery(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { assignmentId } = req.params;
+    const partnerUserId = req.user!.id;
+
     const result = await transaction(async (client) => {
-      // Check if assignment is still available
+      // 1. Verify partner status in users + delivery_partners
+      const partnerRes = await client.query<{
+        is_verified: boolean;
+        dp_id: string | null;
+        verification_status: string | null;
+      }>(
+        `SELECT u.is_verified, dp.id as dp_id, dp.verification_status
+         FROM users u
+         LEFT JOIN delivery_partners dp ON dp.user_id = u.id
+         WHERE u.id = $1
+         FOR UPDATE OF u`,
+        [partnerUserId]
+      );
+
+      const partnerRow = partnerRes.rows[0];
+      const isPartnerVerified =
+        partnerRow &&
+        partnerRow.is_verified &&
+        (!partnerRow.dp_id || partnerRow.verification_status === 'VERIFIED');
+
+      if (!isPartnerVerified) {
+        const err: any = new Error('Only verified delivery partners can accept orders.');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      // Ensure a delivery_partners profile exists for FK linkage
+      let partnerProfileId = partnerRow.dp_id;
+      if (!partnerProfileId) {
+        partnerProfileId = 'dp-' + partnerUserId.replace(/^u-/, '');
+        await client.query(
+          `INSERT INTO delivery_partners (id, user_id, vehicle_type, verification_status, is_available, created_at, updated_at)
+           VALUES ($1, $2, 'BIKE', 'VERIFIED', true, NOW(), NOW())
+           ON CONFLICT (user_id) DO NOTHING`,
+          [partnerProfileId, partnerUserId]
+        );
+      }
+
+      // 2. Ensure this partner does not already have an active accepted assignment
+      const busyRes = await client.query(
+        `SELECT id FROM delivery_assignments WHERE delivery_partner_id = $1 AND status = 'ACCEPTED' LIMIT 1`,
+        [partnerUserId]
+      );
+      if (busyRes.rows.length > 0) {
+        const err: any = new Error('You already have an active delivery assignment.');
+        err.statusCode = 409;
+        throw err;
+      }
+
+      // 3. Lock both assignment and order rows atomically
       const daRes = await client.query(
-        `SELECT da.*, o.id as order_id, o.order_number, o.customer_id, o.restaurant_id, o.status as order_status
+        `SELECT da.*, o.id as order_id, o.order_number, o.customer_id, o.restaurant_id,
+                o.status as order_status, o.delivery_partner_id as order_delivery_partner_id
          FROM delivery_assignments da
          JOIN orders o ON o.id = da.order_id
-         WHERE da.id = $1 FOR UPDATE`,
+         WHERE da.id = $1
+         FOR UPDATE OF da, o`,
         [assignmentId]
       );
 
       if (daRes.rows.length === 0) {
-        throw new Error('Delivery assignment not found.');
+        const err: any = new Error('Delivery assignment not found.');
+        err.statusCode = 404;
+        throw err;
       }
 
       const assignment = daRes.rows[0];
 
-      if (assignment.status !== 'REQUESTED') {
-        throw new Error('This delivery request was already accepted by another partner.');
+      if (assignment.status !== 'REQUESTED' || assignment.order_delivery_partner_id !== null) {
+        const err: any = new Error('This delivery request was already accepted by another partner.');
+        err.statusCode = 409;
+        throw err;
       }
 
-      // Assign to current partner
-      await client.query(
-        `UPDATE delivery_assignments
-         SET status = 'ACCEPTED', delivery_partner_id = $1, updated_at = NOW()
-         WHERE id = $2`,
-        [partnerId, assignmentId]
+      const otherAccepted = await client.query(
+        `SELECT id FROM delivery_assignments WHERE order_id = $1 AND status = 'ACCEPTED' AND id <> $2 LIMIT 1`,
+        [assignment.order_id, assignmentId]
       );
+      if (otherAccepted.rows.length > 0) {
+        const err: any = new Error('This order has already been accepted by another delivery partner.');
+        err.statusCode = 409;
+        throw err;
+      }
 
-      await client.query(
+      // 4. Claim assignment and order conditionally
+      const claimedDa = await client.query(
+        `UPDATE delivery_assignments
+         SET status = 'ACCEPTED',
+             delivery_partner_id = $1,
+             partner_id = $2,
+             accepted_at = COALESCE(accepted_at, NOW()),
+             updated_at = NOW()
+         WHERE id = $3 AND status = 'REQUESTED'
+         RETURNING id`,
+        [partnerUserId, partnerProfileId, assignmentId]
+      );
+      if (claimedDa.rows.length === 0) {
+        const err: any = new Error('This delivery request was already accepted by another partner.');
+        err.statusCode = 409;
+        throw err;
+      }
+
+      const claimedOrder = await client.query(
         `UPDATE orders
          SET delivery_partner_id = $1, updated_at = NOW()
-         WHERE id = $2`,
-        [partnerId, assignment.order_id]
+         WHERE id = $2 AND delivery_partner_id IS NULL
+         RETURNING id`,
+        [partnerUserId, assignment.order_id]
       );
+      if (claimedOrder.rows.length === 0) {
+        const err: any = new Error('This order has already been assigned to another delivery partner.');
+        err.statusCode = 409;
+        throw err;
+      }
 
-      // Notify customer
       await sendNotification({
         userId: assignment.customer_id,
         title: 'Delivery Partner Assigned 🛵',
@@ -142,59 +314,77 @@ export async function updateDeliveryStatus(req: Request, res: Response, next: Ne
     const { status } = req.body as { status: OrderStatus };
     const partnerId = req.user!.id;
 
-    const orderRes = await query(
-      `SELECT o.*, r.name as restaurant_name
-       FROM orders o
-       JOIN restaurants r ON r.id = o.restaurant_id
-       WHERE o.id = $1 AND o.delivery_partner_id = $2`,
-      [orderId, partnerId]
-    );
+    const order = await transaction(async (client) => {
+      const orderRes = await client.query(
+        `SELECT o.*, r.name as restaurant_name
+         FROM orders o
+         JOIN restaurants r ON r.id = o.restaurant_id
+         WHERE o.id = $1 AND o.delivery_partner_id = $2
+         FOR UPDATE OF o`,
+        [orderId, partnerId]
+      );
 
-    if (orderRes.rows.length === 0) {
-      res.status(404).json({ success: false, message: 'Order not found or not assigned to you' });
-      return;
-    }
+      if (orderRes.rows.length === 0) {
+        const err: any = new Error('Order not found or not assigned to you');
+        err.statusCode = 404;
+        throw err;
+      }
 
-    const order = orderRes.rows[0];
+      const currentOrder = orderRes.rows[0];
+      validateOrderTransition(currentOrder.status, status);
 
-    // Allowed delivery status updates:
-    // READY_FOR_PICKUP / PREPARING -> PICKED_UP
-    // PICKED_UP -> OUT_FOR_DELIVERY
-    // OUT_FOR_DELIVERY -> DELIVERED
-    validateOrderTransition(order.status, status);
-
-    await transaction(async (client) => {
       await client.query(
-        `UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2`,
+        `UPDATE orders
+         SET status = $1,
+             order_status = $1,
+             delivered_at = CASE WHEN $1::varchar = 'DELIVERED' THEN COALESCE(delivered_at, NOW()) ELSE delivered_at END,
+             updated_at = NOW()
+         WHERE id = $2`,
         [status, orderId]
       );
 
+      await recordOrderStatusHistory(client, {
+        orderId,
+        fromStatus: currentOrder.status,
+        toStatus: status,
+        actorId: partnerId,
+        reason: `Delivery partner updated status to ${status}`,
+      });
+
       if (status === 'PICKED_UP') {
         await client.query(
-          `UPDATE delivery_assignments SET pickup_time = NOW() WHERE order_id = $1 AND delivery_partner_id = $2`,
+          `UPDATE delivery_assignments
+           SET pickup_time = NOW(), picked_up_at = COALESCE(picked_up_at, NOW()), updated_at = NOW()
+           WHERE order_id = $1 AND delivery_partner_id = $2`,
           [orderId, partnerId]
         );
       } else if (status === 'DELIVERED') {
         await client.query(
-          `UPDATE delivery_assignments SET status = 'COMPLETED', delivered_time = NOW() WHERE order_id = $1 AND delivery_partner_id = $2`,
+          `UPDATE delivery_assignments
+           SET status = 'COMPLETED',
+               delivered_time = NOW(),
+               completed_at = COALESCE(completed_at, NOW()),
+               earnings = COALESCE(earnings, estimated_earnings),
+               updated_at = NOW()
+           WHERE order_id = $1 AND delivery_partner_id = $2`,
           [orderId, partnerId]
         );
 
-        // If COD, mark payment paid upon delivery
-        if (order.payment_method === 'COD') {
+        if (currentOrder.payment_method === 'COD') {
           await client.query(
-            `UPDATE orders SET payment_status = 'PAID' WHERE id = $1`,
+            `UPDATE orders SET payment_status = 'PAID', updated_at = NOW() WHERE id = $1`,
             [orderId]
           );
           await client.query(
-            `UPDATE payments SET status = 'CAPTURED', updated_at = NOW() WHERE order_id = $1`,
+            `UPDATE payments SET status = 'CAPTURED', paid_at = COALESCE(paid_at, NOW()), updated_at = NOW() WHERE order_id = $1`,
             [orderId]
           );
         }
       }
+
+      return currentOrder;
     });
 
-    // Notify customer of real-time milestone
     await sendNotification({
       userId: order.customer_id,
       title: status === 'DELIVERED' ? 'Order Delivered! Enjoy your meal 😋' : `Order Update: ${status.replace(/_/g, ' ')}`,
@@ -217,10 +407,18 @@ export async function postLiveLocation(req: Request, res: Response, next: NextFu
     const partnerId = req.user!.id;
     const data = updateLocationSchema.parse(req.body);
 
+    const assignmentRes = await query<{ id: string }>(
+      `SELECT id FROM delivery_assignments WHERE order_id = $1 AND delivery_partner_id = $2 ORDER BY created_at DESC LIMIT 1`,
+      [orderId, partnerId]
+    );
+    if (assignmentRes.rows.length === 0) {
+      res.status(403).json({ success: false, message: 'Order assignment not found for this delivery partner' });
+      return;
+    }
+
     let finalLat = data.latitude;
     let finalLng = data.longitude;
 
-    // Support simulation: If progressRatio provided, interpolate between restaurant and destination
     if (typeof data.progressRatio === 'number') {
       const coordsRes = await query(
         `SELECT r.latitude as rest_lat, r.longitude as rest_lng,
@@ -247,15 +445,16 @@ export async function postLiveLocation(req: Request, res: Response, next: NextFu
     }
 
     const locId = 'dl-' + uuidv4().substring(0, 8);
+    const source = typeof data.progressRatio === 'number' ? 'simulated' : 'live';
     await query(
-      `INSERT INTO delivery_locations (id, order_id, delivery_partner_id, latitude, longitude, heading, speed)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [locId, orderId, partnerId, finalLat, finalLng, data.heading || 0, data.speed || 25]
+      `INSERT INTO delivery_locations (id, order_id, assignment_id, delivery_partner_id, latitude, longitude, heading, speed, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [locId, orderId, assignmentRes.rows[0].id, partnerId, finalLat, finalLng, data.heading || 0, data.speed || 25, source]
     );
 
     res.json({
       success: true,
-      location: { latitude: finalLat, longitude: finalLng, heading: data.heading || 0 },
+      location: { latitude: finalLat, longitude: finalLng, heading: data.heading || 0, source },
     });
   } catch (err) {
     next(err);

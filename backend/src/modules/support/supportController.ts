@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { query } from '../../db/index.js';
+import { query, transaction } from '../../db/index.js';
 import { logAuditEvent } from '../../services/auditService.js';
 import { sendNotification } from '../../services/notificationService.js';
 
@@ -19,6 +19,11 @@ const updateTicketSchema = z.object({
   assignedAdminId: z.string().optional(),
 });
 
+const createMessageSchema = z.object({
+  message: z.string().min(1, 'Message cannot be empty'),
+  isInternal: z.boolean().default(false),
+});
+
 export async function createTicket(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.user!.id;
@@ -27,27 +32,52 @@ export async function createTicket(req: Request, res: Response, next: NextFuncti
     const ticketId = 'tkt-' + uuidv4().substring(0, 8);
     const ticketNumber = 'TKT-' + new Date().getFullYear() + '-' + Math.floor(1000 + Math.random() * 9000);
 
-    await query(
-      `INSERT INTO support_tickets (
-        id, ticket_number, customer_id, order_id, issue_type, subject, description, status, priority
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'OPEN', $8)`,
-      [
-        ticketId,
-        ticketNumber,
-        userId,
-        data.orderId || null,
-        data.issueType,
-        data.subject,
-        data.description,
-        data.priority,
-      ]
-    );
+    const createdTicket = await transaction(async (client) => {
+      if (data.orderId) {
+        const ordRes = await client.query('SELECT id, customer_id FROM orders WHERE id = $1', [data.orderId]);
+        if (ordRes.rows.length === 0) {
+          const err: any = new Error('Order not found');
+          err.statusCode = 404;
+          throw err;
+        }
+        if (req.user!.role === 'CUSTOMER' && ordRes.rows[0].customer_id !== userId) {
+          const err: any = new Error('Forbidden. You cannot raise a ticket for another user order.');
+          err.statusCode = 403;
+          throw err;
+        }
+      }
 
-    const created = await query('SELECT * FROM support_tickets WHERE id = $1', [ticketId]);
+      const tRes = await client.query(
+        `INSERT INTO support_tickets (
+          id, ticket_number, customer_id, user_id, order_id, issue_type, category,
+          subject, description, status, priority, created_at, updated_at
+        ) VALUES ($1, $2, $3, $3, $4, $5, $5, $6, $7, 'OPEN', $8, NOW(), NOW())
+        RETURNING *`,
+        [
+          ticketId,
+          ticketNumber,
+          userId,
+          data.orderId || null,
+          data.issueType,
+          data.subject,
+          data.description,
+          data.priority,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO ticket_messages (id, ticket_id, sender_id, sender_role, message, is_internal, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, false, NOW(), NOW())`,
+        ['tm-' + uuidv4().substring(0, 10), ticketId, userId, req.user!.role, data.description]
+      );
+
+      return tRes.rows[0];
+    });
+
     res.status(201).json({
       success: true,
       message: 'Support ticket raised successfully. Our customer delight team will review it shortly.',
-      ticket: created.rows[0],
+      ticket: createdTicket,
     });
   } catch (err) {
     next(err);
@@ -106,27 +136,43 @@ export async function updateTicketStatusAdmin(req: Request, res: Response, next:
   try {
     const { id } = req.params;
     const { status, resolutionNotes, assignedAdminId } = updateTicketSchema.parse(req.body);
+    const staffId = req.user!.id;
 
-    const result = await query(
-      `UPDATE support_tickets
-       SET status = $1,
-           resolution_notes = COALESCE($2, resolution_notes),
-           assigned_admin_id = COALESCE($3, assigned_admin_id),
-           updated_at = NOW()
-       WHERE id = $4
-       RETURNING *`,
-      [status, resolutionNotes || null, assignedAdminId || req.user!.id, id]
-    );
+    const ticket = await transaction(async (client) => {
+      const result = await client.query(
+        `UPDATE support_tickets
+         SET status = $1,
+             resolution_notes = COALESCE($2, resolution_notes),
+             assigned_admin_id = COALESCE($3, assigned_admin_id),
+             assigned_to = COALESCE($3, assigned_to),
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *`,
+        [status, resolutionNotes || null, assignedAdminId || staffId, id]
+      );
 
-    if (result.rows.length === 0) {
+      if (result.rows.length === 0) {
+        return null;
+      }
+
+      if (resolutionNotes) {
+        await client.query(
+          `INSERT INTO ticket_messages (id, ticket_id, sender_id, sender_role, message, is_internal, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, false, NOW(), NOW())`,
+          ['tm-' + uuidv4().substring(0, 10), id, staffId, req.user!.role, resolutionNotes]
+        );
+      }
+
+      return result.rows[0];
+    });
+
+    if (!ticket) {
       res.status(404).json({ success: false, message: 'Ticket not found' });
       return;
     }
 
-    const ticket = result.rows[0];
-
     await logAuditEvent({
-      actorId: req.user!.id,
+      actorId: staffId,
       actorRole: req.user!.role,
       action: 'UPDATE_SUPPORT_TICKET',
       entity: 'SUPPORT_TICKET',
@@ -135,7 +181,6 @@ export async function updateTicketStatusAdmin(req: Request, res: Response, next:
       metadata: { status, assignedAdminId },
     });
 
-    // Notify customer
     await sendNotification({
       userId: ticket.customer_id,
       title: `Support Ticket Update: ${ticket.ticket_number}`,
@@ -144,6 +189,86 @@ export async function updateTicketStatusAdmin(req: Request, res: Response, next:
     });
 
     res.json({ success: true, message: 'Ticket updated', ticket });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getTicketMessages(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const userId = req.user!.id;
+    const isStaff = req.user!.role === 'ADMIN' || req.user!.role === 'SUPPORT';
+
+    const ticketRes = await query<{ id: string; customer_id: string }>(
+      'SELECT id, customer_id FROM support_tickets WHERE id = $1',
+      [id]
+    );
+
+    if (ticketRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Ticket not found' });
+      return;
+    }
+
+    if (!isStaff && ticketRes.rows[0].customer_id !== userId) {
+      res.status(403).json({ success: false, message: 'Forbidden. You do not have access to this support ticket.' });
+      return;
+    }
+
+    const msgRes = await query(
+      `SELECT tm.*, u.name as sender_name
+       FROM ticket_messages tm
+       LEFT JOIN users u ON u.id = tm.sender_id
+       WHERE tm.ticket_id = $1 ${isStaff ? '' : 'AND tm.is_internal = false'}
+       ORDER BY tm.created_at ASC`,
+      [id]
+    );
+
+    res.json({ success: true, messages: msgRes.rows });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function addTicketMessage(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const userId = req.user!.id;
+    const isStaff = req.user!.role === 'ADMIN' || req.user!.role === 'SUPPORT';
+    const data = createMessageSchema.parse(req.body);
+
+    const created = await transaction(async (client) => {
+      const ticketRes = await client.query<{ id: string; customer_id: string }>(
+        'SELECT id, customer_id FROM support_tickets WHERE id = $1 FOR UPDATE',
+        [id]
+      );
+
+      if (ticketRes.rows.length === 0) {
+        const err: any = new Error('Ticket not found');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      if (!isStaff && ticketRes.rows[0].customer_id !== userId) {
+        const err: any = new Error('Forbidden. You do not have access to this support ticket.');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const isInternal = isStaff ? Boolean(data.isInternal) : false;
+      const msgRes = await client.query(
+        `INSERT INTO ticket_messages (id, ticket_id, sender_id, sender_role, message, is_internal, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+         RETURNING *`,
+        ['tm-' + uuidv4().substring(0, 10), id, userId, req.user!.role, data.message, isInternal]
+      );
+
+      await client.query(`UPDATE support_tickets SET updated_at = NOW() WHERE id = $1`, [id]);
+
+      return msgRes.rows[0];
+    });
+
+    res.status(201).json({ success: true, message: created });
   } catch (err) {
     next(err);
   }

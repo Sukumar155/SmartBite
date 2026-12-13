@@ -1,12 +1,13 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { query } from '../../db/index.js';
 import {
   verifyRazorpaySignature,
   verifyWebhookSignature,
   processPaymentSuccessIdempotent,
+  processWebhookEvent,
   processRefund,
 } from '../../services/paymentService.js';
-import { logAuditEvent } from '../../services/auditService.js';
 
 const verifyPaymentSchema = z.object({
   gatewayOrderId: z.string(),
@@ -47,32 +48,32 @@ export async function handleRazorpayWebhook(req: Request, res: Response, next: N
     const signature = (req.headers['x-razorpay-signature'] as string) || '';
     const rawBody = JSON.stringify(req.body);
 
-    // Verify webhook signature (never trust client)
     const isVerified = verifyWebhookSignature(rawBody, signature);
     if (!isVerified) {
-      console.warn('Webhook signature mismatch!');
       res.status(400).json({ success: false, message: 'Invalid webhook signature' });
       return;
     }
 
-    const event = req.body.event;
-    console.log(`[Razorpay Webhook Event Received]: ${event}`);
+    const event = String(req.body.event || 'unknown');
+    const entityId =
+      req.body.payload?.payment?.entity?.id ||
+      req.body.payload?.refund?.entity?.id ||
+      req.body.payload?.order?.entity?.id ||
+      'none';
+    const gatewayEventId =
+      (req.headers['x-razorpay-event-id'] as string) ||
+      req.body.event_id ||
+      req.body.id ||
+      `evt_${event}_${entityId}`;
 
-    if (event === 'payment.captured' || event === 'order.paid') {
-      const paymentEntity = req.body.payload?.payment?.entity;
-      if (paymentEntity) {
-        await processPaymentSuccessIdempotent(
-          paymentEntity.order_id,
-          paymentEntity.id,
-          signature,
-          `idemp_webhook_${paymentEntity.id}`,
-          req.body
-        );
-      }
-    }
+    const result = await processWebhookEvent({
+      gatewayEventId,
+      eventType: event,
+      payload: req.body,
+      signature,
+    });
 
-    // Always respond 200 OK immediately to gateway to acknowledge receipt
-    res.status(200).json({ status: 'ok' });
+    res.status(200).json({ status: 'ok', duplicate: result.duplicate, eventStatus: result.eventStatus });
   } catch (err) {
     next(err);
   }
@@ -86,6 +87,35 @@ export async function initiateRefund(req: Request, res: Response, next: NextFunc
 
     const result = await processRefund(orderId, reason, actorId, actorRole);
     res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getOrderRefunds(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { orderId } = req.params;
+    const orderRes = await query<{ id: string; customer_id: string }>(
+      'SELECT id, customer_id FROM orders WHERE id = $1',
+      [orderId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Order not found' });
+      return;
+    }
+
+    if (req.user!.role !== 'ADMIN' && orderRes.rows[0].customer_id !== req.user!.id) {
+      res.status(403).json({ success: false, message: 'Forbidden. You do not have access to this order.' });
+      return;
+    }
+
+    const refundsRes = await query(
+      'SELECT * FROM refunds WHERE order_id = $1 ORDER BY created_at DESC',
+      [orderId]
+    );
+
+    res.json({ success: true, refunds: refundsRes.rows });
   } catch (err) {
     next(err);
   }
