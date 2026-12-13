@@ -34,18 +34,31 @@ export async function createReview(req: Request, res: Response, next: NextFuncti
     }
 
     const reviewId = 'rev-' + uuidv4().substring(0, 8);
+    const dimensionRatings = JSON.stringify({
+      restaurantRating,
+      deliveryRating: deliveryRating ?? null,
+    });
 
     await transaction(async (client) => {
       await client.query(
         `INSERT INTO reviews (
-          id, order_id, customer_id, restaurant_id, delivery_partner_id,
-          restaurant_rating, restaurant_review, delivery_rating, delivery_review
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          id, order_id, customer_id, user_id, restaurant_id, delivery_partner_id,
+          target_type, target_id, rating, dimension_ratings, comment, moderation_state,
+          restaurant_rating, restaurant_review, delivery_rating, delivery_review,
+          created_at, updated_at
+        ) VALUES ($1, $2, $3, $3, $4, $5, 'restaurant', $4, $6, $10::jsonb, $7, 'APPROVED', $6, $7, $8, $9, NOW(), NOW())
         ON CONFLICT (order_id) DO UPDATE
-        SET restaurant_rating = EXCLUDED.restaurant_rating,
+        SET user_id = EXCLUDED.user_id,
+            target_type = 'restaurant',
+            target_id = EXCLUDED.target_id,
+            rating = EXCLUDED.rating,
+            dimension_ratings = EXCLUDED.dimension_ratings,
+            comment = EXCLUDED.comment,
+            restaurant_rating = EXCLUDED.restaurant_rating,
             restaurant_review = EXCLUDED.restaurant_review,
             delivery_rating = EXCLUDED.delivery_rating,
-            delivery_review = EXCLUDED.delivery_review`,
+            delivery_review = EXCLUDED.delivery_review,
+            updated_at = NOW()`,
         [
           reviewId,
           orderId,
@@ -56,6 +69,7 @@ export async function createReview(req: Request, res: Response, next: NextFuncti
           restaurantReview || null,
           deliveryRating || null,
           deliveryReview || null,
+          dimensionRatings,
         ]
       );
 

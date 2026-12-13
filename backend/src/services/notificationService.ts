@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { config } from '../config/env.js';
 import { query } from '../db/index.js';
 
 export interface NotificationPayload {
@@ -22,6 +23,74 @@ export interface NotificationLog {
 
 const inMemoryNotificationLogs: NotificationLog[] = [];
 
+export function hasLiveFcmKey(): boolean {
+  if (process.env.NODE_ENV === 'test' && process.env.ALLOW_TEST_FCM_MOCK !== 'true') {
+    return false;
+  }
+  const key = (config.fcmServerKey || '').trim();
+  return (
+    !config.enableMockNotifications &&
+    Boolean(key) &&
+    !key.startsWith('mock_') &&
+    !key.startsWith('sample')
+  );
+}
+
+async function dispatchFcmPush(tokens: string[], payload: NotificationPayload): Promise<boolean> {
+  if (tokens.length === 0) {
+    return false;
+  }
+
+  try {
+    const res = await fetch('https://fcm.googleapis.com/fcm/send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `key=${config.fcmServerKey}`,
+      },
+      body: JSON.stringify({
+        registration_ids: tokens,
+        notification: {
+          title: payload.title,
+          body: payload.body,
+        },
+        data: {
+          type: payload.type,
+          ...(payload.data || {}),
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text();
+      console.error(`FCM dispatch failed (${res.status}) (non-blocking):`, errBody);
+      return false;
+    }
+
+    const body = (await res.json().catch(() => null)) as {
+      results?: Array<{ error?: string }>;
+    } | null;
+
+    if (body?.results && Array.isArray(body.results)) {
+      const staleTokens = tokens.filter((_, idx) => {
+        const err = body.results?.[idx]?.error;
+        return err === 'NotRegistered' || err === 'InvalidRegistration';
+      });
+      if (staleTokens.length > 0) {
+        await query(
+          `UPDATE device_tokens SET is_active = false, updated_at = NOW() WHERE token = ANY($1::text[])`,
+          [staleTokens]
+        );
+      }
+    }
+
+    return true;
+  } catch (error) {
+    console.error('FCM network error (non-blocking):', error);
+    return false;
+  }
+}
+
 /**
  * Persists notifications to the `notifications` table using top-level pool queries
  * (never joining the caller's order/payment transaction) and never throws, so a
@@ -31,6 +100,7 @@ export async function sendNotification(payload: NotificationPayload): Promise<bo
   try {
     const id = 'notif-' + uuidv4().substring(0, 12);
     const channels: string[] = ['IN_APP'];
+    let pushFailed = false;
 
     // Verify recipient is an actual users.id before inserting (e.g. unregistered phone strings skip DB insert)
     const userCheck = await query<{ id: string }>('SELECT id FROM users WHERE id = $1', [payload.userId]);
@@ -40,7 +110,18 @@ export async function sendNotification(payload: NotificationPayload): Promise<bo
         [payload.userId]
       );
       if (tokensRes.rows.length > 0) {
-        channels.push('PUSH_FCM');
+        if (hasLiveFcmKey()) {
+          const pushed = await dispatchFcmPush(
+            tokensRes.rows.map((r) => r.token),
+            payload
+          );
+          channels.push(pushed ? 'PUSH_FCM' : 'PUSH_FCM_FAILED');
+          if (!pushed) {
+            pushFailed = true;
+          }
+        } else {
+          channels.push('PUSH_FCM_MOCK');
+        }
       }
 
       await query(
@@ -65,7 +146,7 @@ export async function sendNotification(payload: NotificationPayload): Promise<bo
       type: payload.type,
       timestamp: new Date().toISOString(),
       channels,
-      status: 'DELIVERED',
+      status: pushFailed ? 'FAILED' : 'DELIVERED',
     };
 
     inMemoryNotificationLogs.unshift(log);

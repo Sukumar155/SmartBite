@@ -1,20 +1,26 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
-import { config } from '../config/env.js';
+import { redactSensitiveData } from '../utils/redact.js';
+import { sanitizeUrlForLog } from '../utils/redact.js';
 
 export function errorHandler(
   err: any,
   req: Request,
   res: Response,
-  next: NextFunction
+  _next: NextFunction
 ): void {
-  console.error('[Error Occurred]:', err);
+  const safeLog = redactSensitiveData({
+    method: req.method,
+    path: sanitizeUrlForLog(req.originalUrl),
+    error: err,
+  });
+  console.error('[Error Occurred]:', JSON.stringify(safeLog));
 
   if (err instanceof ZodError) {
     res.status(400).json({
       success: false,
       message: 'Validation failed',
-      errors: err.errors.map(e => ({
+      errors: err.errors.map((e) => ({
         field: e.path.join('.'),
         message: e.message,
       })),
@@ -22,10 +28,20 @@ export function errorHandler(
     return;
   }
 
-  const statusCode = err.statusCode || (err.message && err.message.includes('not found') ? 404 : 500);
+  const isProd = process.env.NODE_ENV === 'production';
+  const statusCode =
+    typeof err.statusCode === 'number'
+      ? err.statusCode
+      : err.message && String(err.message).toLowerCase().includes('not found')
+        ? 404
+        : 500;
+
+  const clientMessage =
+    isProd && statusCode >= 500 ? 'Internal Server Error' : err.message || 'Internal Server Error';
+
   res.status(statusCode).json({
     success: false,
-    message: err.message || 'Internal Server Error',
-    ...(config.nodeEnv === 'development' && { stack: err.stack }),
+    message: clientMessage,
+    ...(process.env.NODE_ENV === 'development' && !isProd && { stack: err.stack }),
   });
 }

@@ -1,65 +1,128 @@
-# 🍽️ SmartBite — Food Delivery Marketplace
+# SmartBite — Food Delivery & Smart Fitness Platform
 
-SmartBite is a food-delivery marketplace connecting four primary roles: **Customer**, **Restaurant Operator**, **Delivery Partner**, and **Administrator**. Built with server-side authority over pricing and state, transactional integrity in PostgreSQL, and an India-first market focus (₹ currency, UPI/cards/COD, GST).
-
----
-
-## 🚀 Live Local Endpoints
-
-- **Full-Stack Application**: [http://localhost:5000](http://localhost:5000)
-- **Vite Development Server (HMR)**: [http://localhost:5173](http://localhost:5173)
-- **API Health Check**: [http://localhost:5000/api/health](http://localhost:5000/api/health)
+SmartBite is a full-stack TypeScript monorepo connecting five roles — **Customer**, **Restaurant Operator**, **Delivery Partner**, **Support**, and **Administrator** — with a personalized **Smart Fitness Monitor** module.
 
 ---
 
-## 👥 Demo Accounts (1-Click Switcher Available in App)
+## Live Local URLs
 
-| Role | Email | Password | Description |
-|---|---|---|---|
-| **Customer** | `rahul@gmail.com` | `Password@123` | Discover restaurants, single-restaurant cart, checkout, live telemetry, reviews |
-| **Restaurant** | `spice@smartbite.com` | `Password@123` | Spice Junction owner, live kitchen queue, menu management, toggle online/offline |
-| **Delivery Rider** | `rajesh@smartbite.com` | `Password@123` | Verified partner, available order feed, GPS navigation, earnings |
-| **Administrator** | `admin@smartbite.com` | `Admin@123` | Marketplace KPIs, storefront approval, rider verification, dispute refunds, audit trail |
+- **Backend API**: `http://localhost:5000`
+- **Frontend Vite Dev Server**: `http://localhost:5173`
+- **Health Check (includes DB check)**: `GET http://localhost:5000/api/health`
 
 ---
 
-## 🏗️ Architecture & Non-Negotiable Business Rules
+## Local Setup
 
-1. **Server-Side Pricing Authority**: The backend is the sole source of truth for line items, packaging fees (₹20), distance-based delivery fees (₹30 base + ₹10/km after 3km), GST (5%), coupon discounts, and order totals. The frontend never computes prices.
-2. **Single-Restaurant Cart**: Adding items from a second restaurant prompts a replace-or-keep modal (`409 Conflict`), never a silent merge.
-3. **Orderability Enforcement**: Verified in query layer (`is_approved = true`, `is_online = true`, `is_open = true`, and distance $\le$ delivery radius).
-4. **Order Immutability**: Line items store immutable price, name, and veg/non-veg snapshots. Later menu edits never alter past orders.
-5. **State Machine Transitions**: `PLACED` $\rightarrow$ `CONFIRMED` $\rightarrow$ `PREPARING` $\rightarrow$ `READY_FOR_PICKUP` $\rightarrow$ `PICKED_UP` $\rightarrow$ `OUT_FOR_DELIVERY` $\rightarrow$ `DELIVERED`, with exception states `CANCELLED`, `REFUND_INITIATED`, `REFUNDED`.
-6. **Payment & Webhook Idempotency**: Signature-verified Razorpay integration with idempotent order confirmation and automated refund lifecycle.
-7. **Role-Based Server Authorization**: Strict JWT role guards block unauthorized access across customer, restaurant, rider, and admin routes.
-8. **Atomic Coupon Redemption**: Concurrency-safe coupon validation and increment preventing over-redemption.
-9. **Compliance Audit Trail (Rule 9)**: Every admin approval, moderation action, and refund is recorded in immutable `audit_events`.
+### 1. Install Dependencies
 
----
-
-## 🧪 Running Automated Tests
-
-Run the backend unit, state machine, and integration test suite:
+From the `smartbite/` workspace root:
 
 ```bash
-npm --prefix backend test
+npm install
 ```
 
-Test coverage includes:
-- Pricing engine & fee calculations (GST, discounts, distance)
-- Order status state machine allowed & prohibited transitions
-- Role-based security guards (Customer blocked from Admin/Partner endpoints)
-- Single-restaurant cart conflict handling
-- Order creation & atomic coupon consumption
-- Razorpay payment verification
-- Admin governance & marketplace analytics
+### 2. Configure Environment Variables
+
+Copy `backend/.env.example` to `backend/.env` and fill in values as needed:
+
+```bash
+cp backend/.env.example backend/.env
+```
+
+#### Core Server & Database
+| Variable | Purpose | Notes |
+|---|---|---|
+| `PORT` | HTTP port for backend server | Default `5000` |
+| `NODE_ENV` | Runtime mode (`development`, `test`, `production`) | Production enforces strict secret & CORS checks |
+| `DATABASE_URL` | PostgreSQL connection string | Leave blank or set `USE_PGLITE=true` to use embedded PGlite |
+| `DATABASE_URL_TEST` | Dedicated PostgreSQL test database URL | Required when running `npm test` without `USE_PGLITE=true`; must differ from `DATABASE_URL` |
+| `USE_PGLITE` | Force embedded PGlite (`true` / `false`) | Uses local storage directory without external Postgres |
+| `PGLITE_DATA_DIR` | PGlite storage path | Defaults to `data/pgdata` (`data/pgdata_test` in tests) |
+
+#### Security, JWT & CORS
+| Variable | Purpose | Notes |
+|---|---|---|
+| `JWT_SECRET` | HMAC signing key for access tokens, refresh hashes, and OTP hashes | Required non-default >= 32 chars in production |
+| `JWT_EXPIRES_IN` | Access token TTL | Default `7d` (paired with rotating refresh tokens) |
+| `CORS_ORIGIN` | Comma-separated allowed browser origins | Required non-wildcard allow-list in production |
+| `ALLOW_MOCK_PAYMENTS` | Allow simulated Razorpay signatures/webhooks (`true` / `false`) | Refused at startup outside `development` / `test` |
+| `ENABLE_DEV_OTP_ECHO` | Echo OTP codes in response JSON for local testing (`true` / `false`) | Refused at startup outside `development` / `test` |
+
+#### Payments (Razorpay TEST / Live Mode)
+| Variable | Purpose | Notes |
+|---|---|---|
+| `RAZORPAY_KEY_ID` | Razorpay key ID (`rzp_test_...`) | Real non-placeholder key enables live Razorpay order & lookup calls |
+| `RAZORPAY_KEY_SECRET` | Razorpay key secret (backend only) | Used for HMAC SHA-256 signature verification & API auth |
+| `RAZORPAY_WEBHOOK_SECRET` | Razorpay webhook HMAC secret | Required non-default secret in production |
+
+#### Email OTP (SMTP / Nodemailer), Push (FCM) & Maps
+| Variable | Purpose | Notes |
+|---|---|---|
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | SMTP settings for Email OTP | When blank, email OTP falls back cleanly without sending live mail |
+| `FCM_SERVER_KEY`, `ENABLE_MOCK_NOTIFICATIONS` | Firebase Cloud Messaging server key & mock flag | Live FCM push activates when `ENABLE_MOCK_NOTIFICATIONS=false` and a non-mock `FCM_SERVER_KEY` is provided |
+| `GOOGLE_MAPS_API_KEY` | Google Maps Distance Matrix API key | Falls back cleanly to geospatial Haversine distance & ETA when unset/mock |
+
+#### Pricing & Payout Tuning
+`BASE_DELIVERY_FEE`, `PER_KM_DELIVERY_FEE`, `FREE_DELIVERY_THRESHOLD_KM`, `PACKAGING_FEE`, `GST_PERCENT`, `PLATFORM_COMMISSION_PERCENT`, `DELIVERY_BASE_PAYOUT`, `DELIVERY_PER_KM_PAYOUT`.
 
 ---
 
-## 📦 Tech Stack
+## Database Migrations & Seed Data
 
-- **Frontend**: React 18, TypeScript, Tailwind CSS, Lucide Icons, Vite
-- **Backend**: Node.js, Express.js, TypeScript, Zod, JWT, bcryptjs
-- **Database**: PostgreSQL (with Dual Support: standard `pg.Pool` or embedded `PGlite` zero-config engine)
-- **Payments**: Razorpay (Webhooks, HMAC signatures, COD)
-- **Telemetry**: Geospatial Haversine distance, serviceability checks, simulated live vehicle tracking
+```bash
+# Run idempotent raw SQL migrations
+npm --prefix backend run migrate
+
+# Seed demo accounts, restaurants, menus, coupons, orders, and 14-day fitness personas
+npm --prefix backend run seed
+```
+
+Schema reference and ER diagram are documented in `docs/database-schema.md`.
+
+### Seeded Development Accounts (`NODE_ENV=development` only)
+
+| Role | Email | Password |
+|---|---|---|
+| Customer | `rahul@gmail.com` | `Password@123` |
+| Customer | `priya@gmail.com` | `Password@123` |
+| Restaurant | `spice@smartbite.com` | `Password@123` |
+| Delivery Partner | `rajesh@smartbite.com` | `Password@123` |
+| Support Specialist | `support@smartbite.com` | `Password@123` |
+| Administrator | `admin@smartbite.com` | `Admin@123` |
+
+Fitness test personas (`Password@123`): `karan.gym@smartbite.com`, `pooja.moderate@smartbite.com`, `suresh.low@smartbite.com`, `vikas.intense@smartbite.com`.
+
+---
+
+## Running Development, Builds & Verification Checks
+
+```bash
+# Start backend and frontend dev servers
+npm run dev:backend
+npm run dev:frontend
+
+# Typecheck & Lint (monorepo)
+npm run typecheck
+npm run lint
+
+# Build frontend & backend
+npm run build:frontend
+npm run build:backend
+
+# Run full backend test suite on PostgreSQL (uses DATABASE_URL_TEST only)
+npm run test:backend
+
+# Run full backend test suite on embedded PGlite (uses data/pgdata_test)
+USE_PGLITE=true npm --prefix backend test
+```
+
+---
+
+## Production Deployment Checklist
+
+1. Set `NODE_ENV=production`.
+2. Provide strong, unique production values for `DATABASE_URL`, `JWT_SECRET`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and `CORS_ORIGIN`. Startup fails fast if secrets are missing or left on defaults.
+3. Ensure `ALLOW_MOCK_PAYMENTS` and `ENABLE_DEV_OTP_ECHO` are `false` (or unset). Demo role login and the frontend Demo Role Switcher are automatically disabled in production.
+4. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` for Email OTP, and optionally `FCM_SERVER_KEY` (with `ENABLE_MOCK_NOTIFICATIONS=false`) and `GOOGLE_MAPS_API_KEY`.
+5. Build both packages (`npm run build:frontend && npm run build:backend`), run `npm --prefix backend run migrate`, and start the backend (`npm --prefix backend start`) which serves both `/api/*` routes and the built `frontend/dist` static bundle on `PORT`.

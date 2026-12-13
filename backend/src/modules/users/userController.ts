@@ -212,21 +212,51 @@ export async function deleteAddress(req: Request, res: Response, next: NextFunct
   try {
     const { id } = req.params;
 
-    const deleted = await transaction(async (client) => {
+    const outcome = await transaction(async (client) => {
       await client.query(`DELETE FROM addresses WHERE id = $1 AND user_id = $2`, [id, req.user!.id]);
-      const result = await client.query(
-        `DELETE FROM user_addresses WHERE id = $1 AND user_id = $2 RETURNING id`,
+      const result = await client.query<{ id: string; is_default: boolean }>(
+        `DELETE FROM user_addresses WHERE id = $1 AND user_id = $2 RETURNING id, is_default`,
         [id, req.user!.id]
       );
-      return result.rows.length > 0;
+      if (result.rows.length === 0) {
+        return { deleted: false as const, newDefaultAddressId: null };
+      }
+
+      let newDefaultAddressId: string | null = null;
+      if (result.rows[0].is_default) {
+        const nextDefault = await client.query<{ id: string }>(
+          `SELECT id FROM user_addresses
+           WHERE user_id = $1
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [req.user!.id]
+        );
+        if (nextDefault.rows.length > 0) {
+          newDefaultAddressId = nextDefault.rows[0].id;
+          await client.query(
+            `UPDATE user_addresses SET is_default = true, updated_at = NOW() WHERE id = $1 AND user_id = $2`,
+            [newDefaultAddressId, req.user!.id]
+          );
+          await client.query(
+            `UPDATE addresses SET is_default = true, updated_at = NOW() WHERE id = $1 AND user_id = $2`,
+            [newDefaultAddressId, req.user!.id]
+          );
+        }
+      }
+
+      return { deleted: true as const, newDefaultAddressId };
     });
 
-    if (!deleted) {
+    if (!outcome.deleted) {
       res.status(404).json({ success: false, message: 'Address not found or unauthorized' });
       return;
     }
 
-    res.json({ success: true, message: 'Address deleted successfully' });
+    res.json({
+      success: true,
+      message: 'Address deleted successfully',
+      newDefaultAddressId: outcome.newDefaultAddressId,
+    });
   } catch (err) {
     next(err);
   }

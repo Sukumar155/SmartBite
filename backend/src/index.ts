@@ -1,13 +1,17 @@
 import app from './app.js';
-import { config, validateSecurityFlags } from './config/env.js';
+import { config, validateProductionSecrets, validateSecurityFlags } from './config/env.js';
 import { runMigrations } from './db/migrate.js';
+import { startFitnessScheduler } from './services/fitnessSchedulerService.js';
 
 export async function startServer() {
   try {
     validateSecurityFlags(process.env);
+    validateProductionSecrets(process.env);
 
     // Run database migrations on boot
     await runMigrations();
+
+    startFitnessScheduler();
 
     app.listen(config.port, () => {
       console.log(`=======================================================`);

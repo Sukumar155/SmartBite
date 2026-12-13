@@ -3,8 +3,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { query, transaction } from '../../db/index.js';
 import { calculateOrderTotals, calculateDeliveryPartnerEarnings } from '../../utils/calculator.js';
-import { calculateDistanceKm, calculateEtaMinutes, isWithinServiceRadius } from '../../services/locationService.js';
-import { validateOrderTransition, OrderStatus } from '../../utils/stateMachine.js';
+import { getRouteDistanceAndEta, isWithinServiceRadius } from '../../services/locationService.js';
+import { validateOrderTransition } from '../../utils/stateMachine.js';
 import { createRazorpayOrder, processRefund } from '../../services/paymentService.js';
 import { sendNotification } from '../../services/notificationService.js';
 import { logAuditEvent } from '../../services/auditService.js';
@@ -106,12 +106,12 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
 
       const address = addrRes.rows[0];
 
-      const distanceKm = calculateDistanceKm(
-        restaurant.latitude,
-        restaurant.longitude,
-        address.latitude,
-        address.longitude
+      const routeEstimate = await getRouteDistanceAndEta(
+        { latitude: Number(restaurant.latitude), longitude: Number(restaurant.longitude) },
+        { latitude: Number(address.latitude), longitude: Number(address.longitude) },
+        20
       );
+      const distanceKm = routeEstimate.distanceKm;
 
       if (!isWithinServiceRadius(restaurant.latitude, restaurant.longitude, address.latitude, address.longitude, restaurant.delivery_radius_km)) {
         throw new Error(`Delivery address is outside the restaurant's maximum service radius of ${restaurant.delivery_radius_km} km.`);
@@ -213,7 +213,7 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       // 7. Create Order record with immutable snapshots (Rule 4)
       const orderId = 'order-' + uuidv4().substring(0, 8);
       const orderNumber = 'SB-' + new Date().getFullYear() + '-' + Math.floor(100000 + Math.random() * 900000);
-      const etaMinutes = calculateEtaMinutes(distanceKm, 20);
+      const etaMinutes = routeEstimate.etaMinutes;
 
       const addressSnapshot = {
         label: address.label,
@@ -435,12 +435,30 @@ export async function getOrderDetail(req: Request, res: Response, next: NextFunc
 
     const order = orderRes.rows[0];
 
-    // Authorization check: Customer can only view own order; Restaurant can only view their own orders; Delivery partner can view assigned orders; Admin can view all
-    if (
-      (role === 'CUSTOMER' && order.customer_id !== userId) ||
-      (role === 'RESTAURANT_OWNER' && order.restaurant_owner_id !== userId) ||
-      (role === 'DELIVERY_PARTNER' && order.delivery_partner_id !== userId && order.status !== 'READY_FOR_PICKUP')
-    ) {
+    // Authorization check: Customer can only view own order; Restaurant can only view their own orders;
+    // Delivery partner can view assigned orders or verified partners can inspect READY_FOR_PICKUP orders; Admin can view all
+    let isAuthorized = role === 'ADMIN';
+    if (role === 'CUSTOMER') {
+      isAuthorized = order.customer_id === userId;
+    } else if (role === 'RESTAURANT_OWNER') {
+      isAuthorized = order.restaurant_owner_id === userId;
+    } else if (role === 'DELIVERY_PARTNER') {
+      if (order.delivery_partner_id === userId) {
+        isAuthorized = true;
+      } else if (order.status === 'READY_FOR_PICKUP') {
+        const partnerRes = await query<{ is_verified: boolean; verification_status: string | null }>(
+          `SELECT u.is_verified, dp.verification_status
+           FROM users u
+           LEFT JOIN delivery_partners dp ON dp.user_id = u.id
+           WHERE u.id = $1`,
+          [userId]
+        );
+        const p = partnerRes.rows[0];
+        isAuthorized = Boolean(p && p.is_verified && (!p.verification_status || p.verification_status === 'VERIFIED'));
+      }
+    }
+
+    if (!isAuthorized) {
       res.status(403).json({ success: false, message: 'Forbidden. You do not have access to this order.' });
       return;
     }
@@ -466,7 +484,7 @@ export async function cancelOrder(req: Request, res: Response, next: NextFunctio
 
       const order = orderRes.rows[0];
 
-      if (role === 'CUSTOMER' && order.customer_id !== userId) {
+      if (role !== 'ADMIN' && (role !== 'CUSTOMER' || order.customer_id !== userId)) {
         return { ok: false as const, status: 403, message: 'Forbidden' };
       }
 

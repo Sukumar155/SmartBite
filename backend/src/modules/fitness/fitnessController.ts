@@ -9,24 +9,17 @@ import {
   foodPreferenceSchema,
 } from './fitnessValidators.js';
 import {
-  getDailyRecommendation,
-  calculateActivityLevel,
   calculatePersonalizedStepGoal,
-  getWorkoutSuggestion,
-  getRecoverySuggestion,
-  getHydrationReminder,
   generateFitnessInsight,
   ActivityDay,
-  WorkoutRecord,
-  FitnessProfileData,
   PERSISTENT_DISCLAIMER,
-  RULE_VERSION,
 } from '../../services/fitnessRecommendationService.js';
 import {
   getUserNotifications,
   markNotificationAsRead,
   createNotificationIfEligible,
 } from '../../services/fitnessNotificationService.js';
+import { generateAndPersistDailyBriefingForUser } from '../../services/fitnessSchedulerService.js';
 
 // =========================================================================
 // 1. Fitness Profile
@@ -483,9 +476,8 @@ export async function getDailyRecommendationBriefing(req: Request, res: Response
   const userId = req.user!.id;
   const dateStr = (req.query.date as string) || new Date().toISOString().split('T')[0];
 
-  // 1. Fetch Profile
-  const profileRes = await query<any>('SELECT * FROM fitness_profiles WHERE user_id = $1', [userId]);
-  if (profileRes.rows.length === 0) {
+  const result = await generateAndPersistDailyBriefingForUser(userId, dateStr);
+  if (!result) {
     return res.status(404).json({
       success: false,
       message: 'Fitness profile required to generate personalized recommendations.',
@@ -493,154 +485,10 @@ export async function getDailyRecommendationBriefing(req: Request, res: Response
       disclaimer: PERSISTENT_DISCLAIMER,
     });
   }
-  const rawP = profileRes.rows[0];
-  const profile: FitnessProfileData = {
-    name: rawP.name,
-    age: rawP.age,
-    genderOptional: rawP.gender_optional,
-    height: Number(rawP.height),
-    weight: Number(rawP.weight),
-    fitnessGoal: rawP.fitness_goal,
-    activityLevelInput: rawP.activity_level_input,
-    averageDailySteps: rawP.average_daily_steps,
-    gymStatus: rawP.gym_status,
-    workoutType: rawP.workout_type,
-    workoutFrequency: rawP.workout_frequency,
-    preferredWorkoutTime: rawP.preferred_workout_time,
-    dietaryPreference: rawP.dietary_preference,
-    sleepDuration: Number(rawP.sleep_duration),
-    waterIntake: Number(rawP.water_intake),
-    limitationsText: rawP.limitations_text,
-    fitnessFoodSuggestionsEnabled: rawP.fitness_food_suggestions_enabled,
-  };
-
-  // 2. Fetch Recent Activities (14 days)
-  const actRes = await query<any>(
-    `SELECT * FROM daily_activity 
-     WHERE user_id = $1 AND date <= $2 AND date >= ($2::date - INTERVAL '14 days')
-     ORDER BY date ASC`,
-    [userId, dateStr]
-  );
-  const recentActivity: ActivityDay[] = actRes.rows.map((r) => ({
-    date: r.date,
-    steps: r.steps,
-    caloriesBurned: r.calories_burned !== null ? Number(r.calories_burned) : null,
-    activeMinutes: r.active_minutes,
-    distance: r.distance !== null ? Number(r.distance) : null,
-    waterIntake: r.water_intake !== null ? Number(r.water_intake) : null,
-    sleepHours: r.sleep_hours !== null ? Number(r.sleep_hours) : null,
-    workoutMinutes: r.workout_minutes,
-    isReliable: r.is_reliable,
-  }));
-
-  // 3. Fetch Recent Workouts (7 days)
-  const workRes = await query<any>(
-    `SELECT * FROM workout_history
-     WHERE user_id = $1 AND date <= $2 AND date >= ($2::date - INTERVAL '7 days')
-     ORDER BY date DESC`,
-    [userId, dateStr]
-  );
-  const recentWorkouts: WorkoutRecord[] = workRes.rows.map((r) => ({
-    date: r.date,
-    workoutType: r.workout_type,
-    durationMinutes: r.duration_minutes,
-    intensityBand: r.intensity_band,
-    completed: r.completed,
-  }));
-
-  // 4. Current & previous day activities
-  const currentDayActivity = recentActivity.find((a) => a.date === dateStr) || null;
-  const prevDate = new Date(dateStr);
-  prevDate.setDate(prevDate.getDate() - 1);
-  const prevDateStr = prevDate.toISOString().split('T')[0];
-  const previousDayActivity = recentActivity.find((a) => a.date === prevDateStr) || null;
-
-  // 5. Current target
-  const goalRes = await query<any>(
-    "SELECT target_value FROM fitness_goals WHERE user_id = $1 AND target_metric = 'STEPS' AND status = 'ACTIVE' ORDER BY created_at DESC LIMIT 1",
-    [userId]
-  );
-  const currentTarget = goalRes.rows[0]?.target_value ? Number(goalRes.rows[0].target_value) : null;
-
-  // 6. Generate Snapshot ID
-  const snapshotId = `snap-${uuidv4().slice(0, 8)}`;
-  await query(
-    `INSERT INTO fitness_input_snapshots (id, user_id, date, profile_version, activity_window, workout_window, data_status, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
-    [
-      snapshotId,
-      userId,
-      dateStr,
-      RULE_VERSION,
-      JSON.stringify(recentActivity),
-      JSON.stringify(recentWorkouts),
-      recentActivity.length >= 5 ? 'confident' : 'provisional',
-    ]
-  );
-
-  // 7. Execute recommendation service
-  const briefing = getDailyRecommendation({
-    date: dateStr,
-    profile,
-    recentActivity,
-    recentWorkouts,
-    currentDayActivity,
-    previousDayActivity,
-    currentTarget,
-    inputSnapshotId: snapshotId,
-  });
-
-  // 8. Persist target if changed
-  if (briefing.stepGoal.adjustment !== 0 && currentTarget !== null) {
-    await query(
-      `INSERT INTO fitness_target_history (id, user_id, metric, old_target, new_target, reason, rule_version, effective_date, created_at)
-       VALUES ($1, $2, 'STEPS', $3, $4, $5, $6, $7, NOW())`,
-      [
-        `th-${uuidv4().slice(0, 8)}`,
-        userId,
-        currentTarget,
-        briefing.stepGoal.targetSteps,
-        briefing.stepGoal.rationale,
-        RULE_VERSION,
-        dateStr,
-      ]
-    );
-
-    await query(
-      "UPDATE fitness_goals SET target_value = $1, updated_at = NOW() WHERE user_id = $2 AND target_metric = 'STEPS' AND status = 'ACTIVE'",
-      [briefing.stepGoal.targetSteps, userId]
-    );
-  }
-
-  // 9. Persist sections in recommendations table
-  for (const sec of briefing.sections) {
-    await query(
-      `INSERT INTO fitness_recommendations (
-        id, user_id, date, recommendation_type, title, description, target, priority,
-        completed, rationale, safety_level, input_snapshot_id, rule_version, created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
-      ON CONFLICT (id) DO NOTHING`,
-      [
-        sec.id,
-        userId,
-        dateStr,
-        sec.type,
-        sec.title,
-        sec.description,
-        sec.target || null,
-        sec.priority,
-        sec.completed,
-        sec.rationale,
-        sec.safetyLevel,
-        snapshotId,
-        RULE_VERSION,
-      ]
-    );
-  }
 
   res.json({
     success: true,
-    briefing,
+    briefing: result.briefing,
   });
 }
 

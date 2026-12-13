@@ -19,6 +19,58 @@ export interface GatewayOrderResult {
   amount: number;
   currency: string;
   keyId: string;
+  mode: 'razorpay' | 'mock';
+}
+
+export function hasLiveRazorpayCredentials(): boolean {
+  if (process.env.NODE_ENV === 'test') {
+    return false;
+  }
+  const keyId = (config.razorpay.keyId || '').trim();
+  const keySecret = (config.razorpay.keySecret || '').trim();
+  return (
+    Boolean(keyId && keySecret) &&
+    keyId.startsWith('rzp_') &&
+    keyId !== 'rzp_test_samplekey123456' &&
+    keySecret !== 'sample_secret_key_abcdef123456' &&
+    !keyId.startsWith('mock_') &&
+    !keySecret.startsWith('mock_')
+  );
+}
+
+function razorpayBasicAuthHeader(): string {
+  const credentials = Buffer.from(`${config.razorpay.keyId}:${config.razorpay.keySecret}`).toString('base64');
+  return `Basic ${credentials}`;
+}
+
+async function fetchGatewayPaymentDetails(
+  gatewayPaymentId: string
+): Promise<{ id: string; order_id: string; amount: number; currency: string; status: string } | null> {
+  if (!hasLiveRazorpayCredentials()) {
+    return null;
+  }
+
+  const res = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(gatewayPaymentId)}`, {
+    method: 'GET',
+    headers: {
+      Authorization: razorpayBasicAuthHeader(),
+    },
+  });
+
+  if (!res.ok) {
+    const errBody = await res.text();
+    const err: any = new Error(`Razorpay payment lookup failed (${res.status}): ${errBody}`);
+    err.statusCode = 502;
+    throw err;
+  }
+
+  return (await res.json()) as {
+    id: string;
+    order_id: string;
+    amount: number;
+    currency: string;
+    status: string;
+  };
 }
 
 export interface WebhookEventParams {
@@ -29,28 +81,63 @@ export interface WebhookEventParams {
 }
 
 /**
- * Creates a Razorpay gateway order on the backend
+ * Creates a Razorpay gateway order on the backend (uses live Razorpay TEST API when real keys exist)
  */
 export async function createRazorpayOrder(params: CreateGatewayOrderParams): Promise<GatewayOrderResult> {
-  const gatewayOrderId = 'order_rzp_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
+  const currency = params.currency || 'INR';
+  let gatewayOrderId = 'order_rzp_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
+  let mode: 'razorpay' | 'mock' = 'mock';
+
+  if (hasLiveRazorpayCredentials()) {
+    const amountPaise = Math.round(Number(params.amount) * 100);
+    const response = await fetch('https://api.razorpay.com/v1/orders', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: razorpayBasicAuthHeader(),
+      },
+      body: JSON.stringify({
+        amount: amountPaise,
+        currency,
+        receipt: params.orderId,
+        notes: {
+          orderId: params.orderId,
+          customerEmail: params.customerEmail,
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      const err: any = new Error(`Failed to create Razorpay order (${response.status}): ${errorText}`);
+      err.statusCode = 502;
+      throw err;
+    }
+
+    const rzpOrder = (await response.json()) as { id: string; amount: number; currency: string };
+    gatewayOrderId = rzpOrder.id;
+    mode = 'razorpay';
+  }
 
   const paymentId = 'pay-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
   await query(
     `INSERT INTO payments (id, order_id, gateway, gateway_order_id, amount, currency, status)
-     VALUES ($1, $2, 'RAZORPAY', $3, $4, 'INR', 'PENDING')
+     VALUES ($1, $2, 'RAZORPAY', $3, $4, $5, 'PENDING')
      ON CONFLICT (order_id) DO UPDATE
      SET gateway_order_id = EXCLUDED.gateway_order_id,
          amount = EXCLUDED.amount,
+         currency = EXCLUDED.currency,
          status = 'PENDING',
          updated_at = NOW()`,
-    [paymentId, params.orderId, gatewayOrderId, params.amount]
+    [paymentId, params.orderId, gatewayOrderId, params.amount, currency]
   );
 
   return {
     gatewayOrderId,
     amount: params.amount,
-    currency: 'INR',
+    currency,
     keyId: config.razorpay.keyId,
+    mode,
   };
 }
 
@@ -109,7 +196,8 @@ export async function processPaymentSuccessIdempotent(
   gatewayPaymentId: string,
   gatewaySignature: string,
   idempotencyKey?: string,
-  rawPayload?: any
+  rawPayload?: any,
+  expectedCustomerId?: string
 ): Promise<{ success: boolean; message: string; orderId?: string }> {
   return await transaction(async (client) => {
     const payRes = await client.query(
@@ -127,12 +215,44 @@ export async function processPaymentSuccessIdempotent(
 
     const payment = payRes.rows[0];
 
+    if (expectedCustomerId && payment.customer_id !== expectedCustomerId) {
+      const err: any = new Error('Forbidden. You do not own this payment order.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (Number(payment.amount) !== Number(payment.total_amount)) {
+      const err: any = new Error('Payment amount mismatch against order total.');
+      err.statusCode = 400;
+      throw err;
+    }
+
     if (payment.status === 'CAPTURED' || payment.status === 'REFUNDED') {
       return {
         success: true,
         message: 'Payment already processed (idempotent no-op)',
         orderId: payment.order_id,
       };
+    }
+
+    // Verify amount/order/status directly with Razorpay API when live credentials are active
+    let gatewayPayload = rawPayload || {};
+    if (hasLiveRazorpayCredentials()) {
+      const remotePayment = await fetchGatewayPaymentDetails(gatewayPaymentId);
+      if (remotePayment) {
+        const expectedPaise = Math.round(Number(payment.amount) * 100);
+        if (
+          remotePayment.order_id !== gatewayOrderId ||
+          Number(remotePayment.amount) !== expectedPaise ||
+          remotePayment.currency.toUpperCase() !== String(payment.currency || 'INR').toUpperCase() ||
+          !['captured', 'authorized'].includes(remotePayment.status)
+        ) {
+          const err: any = new Error('Gateway payment details do not match order amount or status.');
+          err.statusCode = 400;
+          throw err;
+        }
+        gatewayPayload = remotePayment;
+      }
     }
 
     const key = idempotencyKey || `idemp_pay_${gatewayPaymentId}`;
@@ -147,7 +267,7 @@ export async function processPaymentSuccessIdempotent(
            raw_response = $4,
            updated_at = NOW()
        WHERE id = $5`,
-      [gatewayPaymentId, gatewaySignature, key, JSON.stringify(rawPayload || {}), payment.id]
+      [gatewayPaymentId, gatewaySignature, key, JSON.stringify(gatewayPayload), payment.id]
     );
 
     if (payment.order_status === 'PLACED') {
@@ -241,6 +361,14 @@ export async function processWebhookEvent(
           if (payment.status === 'CAPTURED' || payment.status === 'REFUNDED') {
             // Already captured or refunded (out-of-order late capture): do not regress state
             finalEventStatus = 'IGNORED';
+          } else if (
+            (paymentEntity.amount !== undefined &&
+              Number(paymentEntity.amount) !== Math.round(Number(payment.amount) * 100)) ||
+            (paymentEntity.currency &&
+              String(paymentEntity.currency).toUpperCase() !== String(payment.currency || 'INR').toUpperCase())
+          ) {
+            // Amount or currency mismatch: mark event failed without confirming order
+            finalEventStatus = 'FAILED';
           } else {
             await client.query(
               `UPDATE payments
@@ -516,7 +644,34 @@ async function executeRefundWithClient(
   );
 
   const refundId = 'ref-' + uuidv4().substring(0, 10);
-  const gatewayRefundId = 'rfnd_rzp_' + uuidv4().substring(0, 10);
+  let gatewayRefundId = 'rfnd_rzp_' + uuidv4().substring(0, 10);
+
+  if (hasLiveRazorpayCredentials() && payment.gateway_payment_id) {
+    const rzpRefundRes = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(payment.gateway_payment_id)}/refund`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: razorpayBasicAuthHeader(),
+        },
+        body: JSON.stringify({
+          amount: Math.round(refundAmount * 100),
+          notes: { orderId, reason },
+        }),
+      }
+    );
+
+    if (!rzpRefundRes.ok) {
+      const errText = await rzpRefundRes.text();
+      const err: any = new Error(`Razorpay refund failed (${rzpRefundRes.status}): ${errText}`);
+      err.statusCode = 502;
+      throw err;
+    }
+
+    const rzpRefund = (await rzpRefundRes.json()) as { id: string };
+    gatewayRefundId = rzpRefund.id;
+  }
 
   await client.query(
     `INSERT INTO refunds (id, payment_id, order_id, amount, status, reason, gateway_refund_id, created_at, updated_at)

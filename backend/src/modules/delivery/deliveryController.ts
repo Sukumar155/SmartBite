@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { query, transaction } from '../../db/index.js';
-import { validateOrderTransition, OrderStatus } from '../../utils/stateMachine.js';
+import { validateOrderTransition } from '../../utils/stateMachine.js';
 import { interpolateCoordinates } from '../../services/locationService.js';
 import { sendNotification } from '../../services/notificationService.js';
 import { recordOrderStatusHistory } from '../../services/orderHistoryService.js';
@@ -19,6 +19,10 @@ const partnerProfileSchema = z.object({
   vehicleType: z.enum(['BIKE', 'SCOOTER', 'BICYCLE', 'EV', 'CAR']),
   serviceArea: z.string().min(2).max(150).optional(),
   isAvailable: z.boolean().optional(),
+});
+
+const updateDeliveryStatusSchema = z.object({
+  status: z.enum(['PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']),
 });
 
 export async function getAvailableFeed(req: Request, res: Response, next: NextFunction) {
@@ -322,7 +326,7 @@ export async function acceptDelivery(req: Request, res: Response, next: NextFunc
 export async function updateDeliveryStatus(req: Request, res: Response, next: NextFunction) {
   try {
     const { orderId } = req.params;
-    const { status } = req.body as { status: OrderStatus };
+    const { status } = updateDeliveryStatusSchema.parse(req.body);
     const partnerId = req.user!.id;
 
     const order = await transaction(async (client) => {

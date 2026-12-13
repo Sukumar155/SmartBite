@@ -5,12 +5,30 @@ import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { DbClient, query, transaction } from '../../db/index.js';
-import { config, isDevOtpEchoAllowed } from '../../config/env.js';
+import { config, isDemoModeAllowed, isDevOtpEchoAllowed } from '../../config/env.js';
 import { sendNotification } from '../../services/notificationService.js';
+import { dispatchOtp } from '../../services/otpDeliveryService.js';
 
 const MAX_OTP_ATTEMPTS = 5;
 const OTP_TTL_MINUTES = 10;
 const REFRESH_TOKEN_TTL_DAYS = 30;
+
+export const DEMO_USER_IDS = new Set([
+  'u-admin-01',
+  'u-support-01',
+  'u-owner-01',
+  'u-owner-02',
+  'u-owner-03',
+  'u-owner-04',
+  'u-delivery-01',
+  'u-delivery-02',
+  'u-customer-01',
+  'u-customer-02',
+  'u-persona-gym',
+  'u-persona-moderate',
+  'u-persona-low',
+  'u-persona-intense',
+]);
 
 const registerSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
@@ -29,16 +47,26 @@ const otpPurposeSchema = z
   .enum(['LOGIN', 'REGISTER', 'PHONE_VERIFY', 'PASSWORD_RESET', 'DELIVERY_CONFIRM'])
   .default('LOGIN');
 
-const sendOtpSchema = z.object({
-  phone: z.string().min(10),
-  purpose: otpPurposeSchema.optional(),
-});
+const sendOtpSchema = z
+  .object({
+    phone: z.string().min(10).optional(),
+    email: z.string().email('Invalid email address').optional(),
+    purpose: otpPurposeSchema.optional(),
+  })
+  .refine((data) => Boolean(data.phone || data.email), {
+    message: 'Either phone or email is required',
+  });
 
-const verifyOtpSchema = z.object({
-  phone: z.string().min(10),
-  otp: z.string().length(6, 'OTP must be 6 digits'),
-  purpose: otpPurposeSchema.optional(),
-});
+const verifyOtpSchema = z
+  .object({
+    phone: z.string().min(10).optional(),
+    email: z.string().email('Invalid email address').optional(),
+    otp: z.string().length(6, 'OTP must be 6 digits'),
+    purpose: otpPurposeSchema.optional(),
+  })
+  .refine((data) => Boolean(data.phone || data.email), {
+    message: 'Either phone or email is required',
+  });
 
 const refreshSchema = z.object({
   refreshToken: z.string().min(20, 'Valid refresh token is required'),
@@ -155,6 +183,14 @@ export async function login(req: Request, res: Response, next: NextFunction) {
 
     const user = result.rows[0];
 
+    if (!isDemoModeAllowed(process.env) && DEMO_USER_IDS.has(user.id)) {
+      res.status(403).json({
+        success: false,
+        message: 'Demo accounts are disabled in production.',
+      });
+      return;
+    }
+
     if (user.is_blocked) {
       res.status(403).json({ success: false, message: 'Your account has been suspended by administration.' });
       return;
@@ -191,39 +227,88 @@ export async function login(req: Request, res: Response, next: NextFunction) {
 export async function sendOtp(req: Request, res: Response, next: NextFunction) {
   try {
     const parsed = sendOtpSchema.parse(req.body);
-    const phone = parsed.phone;
+    const phone = parsed.phone?.trim();
+    const email = parsed.email?.trim().toLowerCase();
     const purpose = parsed.purpose || 'LOGIN';
+    const isEmailTarget = Boolean(email);
+    const targetLabel = email || phone!;
 
     const generatedOtp = crypto.randomInt(100000, 1000000).toString();
-    const codeHash = hashSecretValue(`${phone}:${purpose}:${generatedOtp}`);
+    const hashSubject = isEmailTarget ? `email:${email}` : phone!;
+    const codeHash = hashSecretValue(`${hashSubject}:${purpose}:${generatedOtp}`);
     const otpId = 'otp-' + uuidv4().substring(0, 12);
 
-    const userId = await transaction(async (client) => {
-      const userRes = await client.query<{ id: string; is_blocked: boolean }>(
-        'SELECT id, is_blocked FROM users WHERE phone = $1',
-        [phone]
-      );
-      const foundUser = userRes.rows[0];
+    const txOutcome = await transaction(async (client) => {
+      const userRes = isEmailTarget
+        ? await client.query<{ id: string; name: string; email: string; phone: string | null; is_blocked: boolean }>(
+            'SELECT id, name, email, phone, is_blocked FROM users WHERE LOWER(email) = $1',
+            [email]
+          )
+        : await client.query<{ id: string; name: string; email: string; phone: string | null; is_blocked: boolean }>(
+            'SELECT id, name, email, phone, is_blocked FROM users WHERE phone = $1',
+            [phone]
+          );
 
-      // Invalidate any prior unused OTPs for this phone and purpose
-      await client.query(
-        `UPDATE otp_codes
-         SET used_at = NOW(), updated_at = NOW()
-         WHERE phone = $1 AND purpose = $2 AND used_at IS NULL`,
-        [phone, purpose]
-      );
+      const foundUser = userRes.rows[0];
+      if (isEmailTarget && !foundUser) {
+        return { ok: false as const, status: 404, message: 'No account found for this email address.' };
+      }
+
+      // Invalidate any prior unused OTPs for this target and purpose
+      if (isEmailTarget && foundUser) {
+        await client.query(
+          `UPDATE otp_codes
+           SET used_at = NOW(), updated_at = NOW()
+           WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL`,
+          [foundUser.id, purpose]
+        );
+      } else {
+        await client.query(
+          `UPDATE otp_codes
+           SET used_at = NOW(), updated_at = NOW()
+           WHERE phone = $1 AND purpose = $2 AND used_at IS NULL`,
+          [phone, purpose]
+        );
+      }
 
       await client.query(
         `INSERT INTO otp_codes (id, user_id, phone, code_hash, purpose, expires_at, attempts, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, NOW() + ($6 || ' minutes')::interval, 0, NOW(), NOW())`,
-        [otpId, foundUser ? foundUser.id : null, phone, codeHash, purpose, String(OTP_TTL_MINUTES)]
+        [
+          otpId,
+          foundUser ? foundUser.id : null,
+          phone || foundUser?.phone || null,
+          codeHash,
+          purpose,
+          String(OTP_TTL_MINUTES),
+        ]
       );
 
-      return foundUser ? foundUser.id : null;
+      return {
+        ok: true as const,
+        userId: foundUser ? foundUser.id : null,
+        email: email || foundUser?.email || null,
+        phone: phone || foundUser?.phone || null,
+        name: foundUser?.name || null,
+      };
+    });
+
+    if (!txOutcome.ok) {
+      res.status(txOutcome.status).json({ success: false, message: txOutcome.message });
+      return;
+    }
+
+    const delivery = await dispatchOtp({
+      otp: generatedOtp,
+      purpose,
+      ttlMinutes: OTP_TTL_MINUTES,
+      email: txOutcome.email,
+      phone: isEmailTarget ? null : txOutcome.phone,
+      userName: txOutcome.name,
     });
 
     await sendNotification({
-      userId: userId || phone,
+      userId: txOutcome.userId || targetLabel,
       title: 'SmartBite Verification Code',
       body: `Your verification code is valid for ${OTP_TTL_MINUTES} minutes.`,
       type: 'SYSTEM',
@@ -231,7 +316,9 @@ export async function sendOtp(req: Request, res: Response, next: NextFunction) {
 
     res.json({
       success: true,
-      message: `OTP sent successfully to ${phone}. Valid for ${OTP_TTL_MINUTES} minutes.`,
+      message: `OTP sent successfully to ${targetLabel}. Valid for ${OTP_TTL_MINUTES} minutes.`,
+      channel: delivery.channel,
+      deliveryProvider: delivery.provider,
       ...(isDevOtpEchoEnabled() ? { otp: generatedOtp } : {}),
     });
   } catch (err) {
@@ -242,31 +329,87 @@ export async function sendOtp(req: Request, res: Response, next: NextFunction) {
 export async function verifyOtp(req: Request, res: Response, next: NextFunction) {
   try {
     const parsed = verifyOtpSchema.parse(req.body);
-    const phone = parsed.phone;
+    const phone = parsed.phone?.trim();
+    const email = parsed.email?.trim().toLowerCase();
     const otp = parsed.otp;
     const purpose = parsed.purpose || 'LOGIN';
-    const candidateHash = hashSecretValue(`${phone}:${purpose}:${otp}`);
+    const isEmailTarget = Boolean(email);
+    const hashSubject = isEmailTarget ? `email:${email}` : phone!;
+    const candidateHash = hashSecretValue(`${hashSubject}:${purpose}:${otp}`);
 
     const outcome = await transaction(async (client) => {
-      const otpRes = await client.query<{
+      let targetUserByEmail: {
         id: string;
-        user_id: string | null;
-        code_hash: string;
-        expires_at: string;
-        attempts: number;
-        used_at: string | null;
-      }>(
-        `SELECT id, user_id, code_hash, expires_at, attempts, used_at
-         FROM otp_codes
-         WHERE phone = $1 AND purpose = $2
-         ORDER BY created_at DESC
-         LIMIT 1
-         FOR UPDATE`,
-        [phone, purpose]
-      );
+        name: string;
+        email: string;
+        phone: string;
+        role: string;
+        is_verified: boolean;
+        is_blocked: boolean;
+      } | null = null;
+
+      if (isEmailTarget) {
+        const emailUserRes = await client.query<{
+          id: string;
+          name: string;
+          email: string;
+          phone: string;
+          role: string;
+          is_verified: boolean;
+          is_blocked: boolean;
+        }>(
+          `SELECT id, name, email, phone, role, is_verified, is_blocked
+           FROM users
+           WHERE LOWER(email) = $1
+           FOR UPDATE`,
+          [email]
+        );
+        if (emailUserRes.rows.length === 0) {
+          return { ok: false as const, status: 404, message: 'User with this email not found' };
+        }
+        targetUserByEmail = emailUserRes.rows[0];
+      }
+
+      const otpRes = isEmailTarget
+        ? await client.query<{
+            id: string;
+            user_id: string | null;
+            code_hash: string;
+            expires_at: string;
+            attempts: number;
+            used_at: string | null;
+          }>(
+            `SELECT id, user_id, code_hash, expires_at, attempts, used_at
+             FROM otp_codes
+             WHERE user_id = $1 AND purpose = $2
+             ORDER BY created_at DESC
+             LIMIT 1
+             FOR UPDATE`,
+            [targetUserByEmail!.id, purpose]
+          )
+        : await client.query<{
+            id: string;
+            user_id: string | null;
+            code_hash: string;
+            expires_at: string;
+            attempts: number;
+            used_at: string | null;
+          }>(
+            `SELECT id, user_id, code_hash, expires_at, attempts, used_at
+             FROM otp_codes
+             WHERE phone = $1 AND purpose = $2
+             ORDER BY created_at DESC
+             LIMIT 1
+             FOR UPDATE`,
+            [phone, purpose]
+          );
 
       if (otpRes.rows.length === 0) {
-        return { ok: false as const, status: 400, message: 'No OTP found for this phone number.' };
+        return {
+          ok: false as const,
+          status: 400,
+          message: isEmailTarget ? 'No OTP found for this email address.' : 'No OTP found for this phone number.',
+        };
       }
 
       const otpRow = otpRes.rows[0];
@@ -305,27 +448,30 @@ export async function verifyOtp(req: Request, res: Response, next: NextFunction)
         };
       }
 
-      const userRes = await client.query<{
-        id: string;
-        name: string;
-        email: string;
-        phone: string;
-        role: string;
-        is_verified: boolean;
-        is_blocked: boolean;
-      }>(
-        `SELECT id, name, email, phone, role, is_verified, is_blocked
-         FROM users
-         WHERE phone = $1
-         FOR UPDATE`,
-        [phone]
-      );
+      const user = targetUserByEmail
+        ? targetUserByEmail
+        : (
+            await client.query<{
+              id: string;
+              name: string;
+              email: string;
+              phone: string;
+              role: string;
+              is_verified: boolean;
+              is_blocked: boolean;
+            }>(
+              `SELECT id, name, email, phone, role, is_verified, is_blocked
+               FROM users
+               WHERE phone = $1
+               FOR UPDATE`,
+              [phone]
+            )
+          ).rows[0];
 
-      if (userRes.rows.length === 0) {
+      if (!user) {
         return { ok: false as const, status: 404, message: 'User with this phone not found' };
       }
 
-      const user = userRes.rows[0];
       if (user.is_blocked) {
         return { ok: false as const, status: 403, message: 'Your account has been suspended by administration.' };
       }

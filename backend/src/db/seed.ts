@@ -9,6 +9,9 @@ function isoDateDaysAgo(daysAgo: number): string {
 }
 
 export async function seedDatabase() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to seed demo accounts and sample data in production.');
+  }
   console.log('Seeding database with realistic initial marketplace data...');
   await runMigrations();
 

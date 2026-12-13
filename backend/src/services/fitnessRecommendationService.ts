@@ -226,6 +226,26 @@ export function calculateActivityLevel(input: {
 // -------------------------------------------------------------------------
 // 2. calculatePersonalizedStepGoal
 // -------------------------------------------------------------------------
+function hasConsecutiveHeavyWorkouts(workouts: WorkoutRecord[]): boolean {
+  const heavyDates = Array.from(
+    new Set(
+      workouts
+        .filter((w) => w.intensityBand === 'HIGH' || w.intensityBand === 'EXTREME' || w.durationMinutes >= 60)
+        .map((w) => w.date)
+    )
+  ).sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+
+  for (let i = 0; i < heavyDates.length - 1; i++) {
+    const curr = new Date(`${heavyDates[i]}T00:00:00Z`).getTime();
+    const prev = new Date(`${heavyDates[i + 1]}T00:00:00Z`).getTime();
+    const diffDays = Math.round((curr - prev) / 86400000);
+    if (diffDays <= 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function calculatePersonalizedStepGoal(input: {
   profile: FitnessProfileData;
   recentActivity: ActivityDay[];
@@ -246,11 +266,8 @@ export function calculatePersonalizedStepGoal(input: {
   // Safety limits: Never force 10,000 steps
   const current = input.currentTarget || baselineSteps;
 
-  // Check recent heavy workout override
-  const recentHeavyDays = (input.recentWorkouts || []).filter(
-    w => w.intensityBand === 'HIGH' || w.intensityBand === 'EXTREME' || w.durationMinutes >= 60
-  );
-  if (recentHeavyDays.length >= 2) {
+  // Check consecutive heavy workout override
+  if (hasConsecutiveHeavyWorkouts(input.recentWorkouts || [])) {
     // Suppress increase; maintain or reduce target
     const targetSteps = Math.min(current, Math.max(baselineSteps, 3000));
     return {
@@ -352,9 +369,11 @@ export function getRecoverySuggestion(input: {
   const prevDayIntense =
     heavyWorkouts.length > 0 &&
     workouts[0]?.date === input.previousDayActivity?.date &&
-    (workouts[0]?.intensityBand === 'HIGH' || workouts[0]?.durationMinutes >= 60);
+    (workouts[0]?.intensityBand === 'HIGH' ||
+      workouts[0]?.intensityBand === 'EXTREME' ||
+      workouts[0]?.durationMinutes >= 60);
 
-  const consecutiveHeavy = heavyWorkouts.length >= 2;
+  const consecutiveHeavy = hasConsecutiveHeavyWorkouts(workouts);
 
   if (consecutiveHeavy || prevDayIntense) {
     return {

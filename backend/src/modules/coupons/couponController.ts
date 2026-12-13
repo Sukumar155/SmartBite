@@ -78,12 +78,23 @@ export async function createCoupon(req: Request, res: Response, next: NextFuncti
   }
 }
 
+const toggleCouponStatusSchema = z.object({
+  isActive: z.boolean(),
+});
+
 export async function toggleCouponStatus(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
-    const { isActive } = req.body;
+    const { isActive } = toggleCouponStatusSchema.parse(req.body);
 
-    await query('UPDATE coupons SET is_active = $1 WHERE id = $2', [Boolean(isActive), id]);
+    const updated = await query('UPDATE coupons SET is_active = $1 WHERE id = $2 RETURNING id', [
+      isActive,
+      id,
+    ]);
+    if (updated.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Coupon not found' });
+      return;
+    }
 
     await logAuditEvent({
       actorId: req.user!.id,

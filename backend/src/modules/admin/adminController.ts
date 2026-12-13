@@ -108,10 +108,25 @@ export async function getAllUsers(req: Request, res: Response, next: NextFunctio
   }
 }
 
+const toggleBlockSchema = z.object({
+  isBlocked: z.boolean(),
+  reason: z.string().max(500).optional(),
+});
+
+const approveRestaurantSchema = z.object({
+  isApproved: z.boolean(),
+  reason: z.string().max(500).optional(),
+});
+
+const verifyPartnerSchema = z.object({
+  isVerified: z.boolean(),
+  reason: z.string().max(500).optional(),
+});
+
 export async function toggleUserBlock(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
-    const { isBlocked, reason } = req.body;
+    const { isBlocked, reason } = toggleBlockSchema.parse(req.body);
 
     const result = await query(
       'UPDATE users SET is_blocked = $1, updated_at = NOW() WHERE id = $2 RETURNING id, name, email, role, is_blocked',
@@ -165,7 +180,7 @@ export async function getAllRestaurantsAdmin(req: Request, res: Response, next: 
 export async function approveRestaurant(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
-    const { isApproved, reason } = req.body;
+    const { isApproved, reason } = approveRestaurantSchema.parse(req.body);
 
     const result = await query(
       'UPDATE restaurants SET is_approved = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
@@ -231,7 +246,7 @@ export async function getAllPartnersAdmin(req: Request, res: Response, next: Nex
 export async function verifyPartnerAdmin(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
-    const { isVerified, reason } = req.body;
+    const { isVerified, reason } = verifyPartnerSchema.parse(req.body);
 
     const partner = await transaction(async (client) => {
       const result = await client.query(

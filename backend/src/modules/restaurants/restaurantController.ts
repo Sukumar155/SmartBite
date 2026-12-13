@@ -3,10 +3,11 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { DbClient, query, transaction } from '../../db/index.js';
 import { calculateDistanceKm, calculateEtaMinutes } from '../../services/locationService.js';
-import { validateOrderTransition, OrderStatus } from '../../utils/stateMachine.js';
+import { validateOrderTransition } from '../../utils/stateMachine.js';
 import { sendNotification } from '../../services/notificationService.js';
 import { logAuditEvent } from '../../services/auditService.js';
 import { recordOrderStatusHistory } from '../../services/orderHistoryService.js';
+import { processRefund } from '../../services/paymentService.js';
 
 const restaurantOnboardingSchema = z.object({
   name: z.string().min(2),
@@ -15,8 +16,8 @@ const restaurantOnboardingSchema = z.object({
   imageUrl: z.string().url().optional(),
   address: z.string().min(5),
   city: z.string().min(2),
-  latitude: z.number(),
-  longitude: z.number(),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
   deliveryRadiusKm: z.number().min(1).max(30).default(10),
   openingTime: z.string().default('09:00'),
   closingTime: z.string().default('23:00'),
@@ -328,9 +329,30 @@ export async function onboardRestaurant(req: Request, res: Response, next: NextF
   }
 }
 
+const toggleOnlineSchema = z.object({
+  isOnline: z.boolean(),
+});
+
+const restaurantOrderStatusSchema = z.object({
+  status: z.enum([
+    'PLACED',
+    'CONFIRMED',
+    'PREPARING',
+    'READY_FOR_PICKUP',
+    'PICKED_UP',
+    'OUT_FOR_DELIVERY',
+    'DELIVERED',
+    'CANCELLED',
+    'FAILED',
+    'REFUND_INITIATED',
+    'REFUNDED',
+  ]),
+  reason: z.string().max(500).optional(),
+});
+
 export async function toggleOnlineStatus(req: Request, res: Response, next: NextFunction) {
   try {
-    const { isOnline } = req.body;
+    const { isOnline } = toggleOnlineSchema.parse(req.body);
     const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
     if (restRes.rows.length === 0) {
       res.status(404).json({ success: false, message: 'Restaurant not found' });
@@ -339,14 +361,14 @@ export async function toggleOnlineStatus(req: Request, res: Response, next: Next
 
     const restId = restRes.rows[0].id;
     await query('UPDATE restaurants SET is_online = $1, updated_at = NOW() WHERE id = $2', [
-      Boolean(isOnline),
+      isOnline,
       restId,
     ]);
 
     res.json({
       success: true,
       message: `Storefront is now ${isOnline ? 'ONLINE and accepting orders' : 'OFFLINE (hidden from discovery)'}`,
-      isOnline: Boolean(isOnline),
+      isOnline,
     });
   } catch (err) {
     next(err);
@@ -530,7 +552,7 @@ export async function getRestaurantOrders(req: Request, res: Response, next: Nex
 export async function updateOrderStatusByRestaurant(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
-    const { status, reason } = req.body as { status: OrderStatus; reason?: string };
+    const { status, reason } = restaurantOrderStatusSchema.parse(req.body);
 
     const restRes = await query('SELECT id, name FROM restaurants WHERE owner_id = $1', [req.user!.id]);
     if (restRes.rows.length === 0) {
@@ -584,6 +606,16 @@ export async function updateOrderStatusByRestaurant(req: Request, res: Response,
         actorId: req.user!.id,
         reason: reason || `Restaurant updated status to ${status}`,
       });
+
+      if (status === 'CANCELLED' && currentOrder.payment_status === 'PAID') {
+        await processRefund(
+          id,
+          reason ? `Restaurant rejected order: ${reason}` : 'Order rejected by restaurant',
+          req.user!.id,
+          req.user!.role,
+          client
+        );
+      }
 
       return currentOrder;
     });

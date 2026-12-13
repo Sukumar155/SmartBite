@@ -1,10 +1,14 @@
 import React from 'react';
-import { useAuth } from '../context/AuthContext';
+import { IS_DEMO_MODE, useAuth } from '../context/AuthContext';
 import { UserRole } from '../types';
 import { Shield, Utensils, Bike, User } from 'lucide-react';
 
 export const RoleSwitcher: React.FC = () => {
   const { user, quickSwitchRole, isLoading } = useAuth();
+
+  if (!IS_DEMO_MODE) {
+    return null;
+  }
 
   const roles: { role: UserRole; label: string; icon: React.ReactNode; color: string }[] = [
     { role: 'CUSTOMER', label: 'Customer', icon: <User className="w-3.5 h-3.5" />, color: 'bg-orange-500 text-white' },

@@ -30,11 +30,14 @@ export async function verifyPayment(req: Request, res: Response, next: NextFunct
       return;
     }
 
+    const expectedCustomerId = req.user!.role === 'ADMIN' ? undefined : req.user!.id;
     const result = await processPaymentSuccessIdempotent(
       gatewayOrderId,
       gatewayPaymentId,
       gatewaySignature,
-      `idemp_client_${gatewayPaymentId}`
+      `idemp_client_${gatewayPaymentId}`,
+      undefined,
+      expectedCustomerId
     );
 
     res.json(result);

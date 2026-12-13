@@ -5,7 +5,7 @@ import { requireRole } from '../../middleware/roleGuard.js';
 
 const router = Router();
 
-router.post('/verify', authenticate, verifyPayment);
+router.post('/verify', authenticate, requireRole(['CUSTOMER', 'ADMIN']), verifyPayment);
 router.post('/webhook', handleRazorpayWebhook); // Webhook endpoint reached directly by Razorpay
 router.post('/refund', authenticate, requireRole(['ADMIN']), initiateRefund);
 router.get('/refunds/:orderId', authenticate, getOrderRefunds);

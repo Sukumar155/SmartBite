@@ -81,17 +81,61 @@ export const CheckoutPage: React.FC = () => {
 
       const orderId = res.order.orderId;
 
-      // 2. If Razorpay / online payment, simulate signature verification (Rule 6)
+      // 2. If Razorpay / online payment: open Razorpay Checkout when configured, else dev mock verify
       if (paymentMethod !== 'COD' && res.payment) {
-        // In development/pilot, verify with verified mock signature
-        const verifyRes: any = await api.post('/payments/verify', {
-          gatewayOrderId: res.payment.gatewayOrderId,
-          gatewayPaymentId: 'pay_' + Date.now(),
-          gatewaySignature: 'mock_sig_valid_123',
-        });
+        if (res.payment.mode === 'razorpay' && typeof (window as any).Razorpay === 'function') {
+          await new Promise<void>((resolve, reject) => {
+            const rzp = new (window as any).Razorpay({
+              key: res.payment.keyId,
+              amount: Math.round(Number(res.payment.amount) * 100),
+              currency: res.payment.currency || 'INR',
+              name: 'SmartBite',
+              description: `Order #${res.order.orderNumber}`,
+              order_id: res.payment.gatewayOrderId,
+              prefill: {
+                name: user?.name || '',
+                email: user?.email || '',
+                contact: user?.phone || '',
+              },
+              theme: { color: '#f97316' },
+              handler: async (rzpResponse: any) => {
+                try {
+                  const verifyRes: any = await api.post('/payments/verify', {
+                    gatewayOrderId: rzpResponse.razorpay_order_id || res.payment.gatewayOrderId,
+                    gatewayPaymentId: rzpResponse.razorpay_payment_id,
+                    gatewaySignature: rzpResponse.razorpay_signature,
+                  });
+                  if (!verifyRes.success) {
+                    reject(new Error('Payment verification failed.'));
+                    return;
+                  }
+                  resolve();
+                } catch (err) {
+                  reject(err);
+                }
+              },
+              modal: {
+                ondismiss: () => {
+                  reject(new Error('Payment popup closed before completion.'));
+                },
+              },
+            });
+            rzp.on('payment.failed', (failure: any) => {
+              reject(new Error(failure?.error?.description || 'Payment failed at gateway.'));
+            });
+            rzp.open();
+          });
+        } else {
+          // Local development fallback (requires ALLOW_MOCK_PAYMENTS=true in backend dev)
+          const verifyRes: any = await api.post('/payments/verify', {
+            gatewayOrderId: res.payment.gatewayOrderId,
+            gatewayPaymentId: 'pay_' + Date.now(),
+            gatewaySignature: 'mock_sig_valid_123',
+          });
 
-        if (!verifyRes.success) {
-          throw new Error('Payment verification failed.');
+          if (!verifyRes.success) {
+            throw new Error('Payment verification failed.');
+          }
         }
       }
 

@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { useAuth, DEMO_USERS } from '../../context/AuthContext';
+import { IS_DEMO_MODE, useAuth } from '../../context/AuthContext';
 import { UserRole } from '../../types';
-import { Utensils, Lock, Mail, Smartphone, ArrowRight, User, Bike, Shield } from 'lucide-react';
+import { Utensils, Lock, Mail, ArrowRight, User, Bike, Shield } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
   const { login, quickSwitchRole, isLoading } = useAuth();
@@ -51,59 +51,63 @@ export const LoginPage: React.FC = () => {
           </div>
         )}
 
-        {/* 1-Click Demo Logins */}
-        <div className="space-y-2 pt-2">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-gray-400 block text-center">
-            Quick 1-Click Demo Login
-          </span>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => handleDemoClick('CUSTOMER')}
-              className="p-2.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-bold flex items-center justify-center space-x-1.5 transition"
-            >
-              <User className="w-3.5 h-3.5" />
-              <span>Customer Demo</span>
-            </button>
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => handleDemoClick('RESTAURANT_OWNER')}
-              className="p-2.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold flex items-center justify-center space-x-1.5 transition"
-            >
-              <Utensils className="w-3.5 h-3.5" />
-              <span>Restaurant Demo</span>
-            </button>
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => handleDemoClick('DELIVERY_PARTNER')}
-              className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center justify-center space-x-1.5 transition"
-            >
-              <Bike className="w-3.5 h-3.5" />
-              <span>Rider Demo</span>
-            </button>
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => handleDemoClick('ADMIN')}
-              className="p-2.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold flex items-center justify-center space-x-1.5 transition"
-            >
-              <Shield className="w-3.5 h-3.5" />
-              <span>Admin Demo</span>
-            </button>
-          </div>
-        </div>
+        {/* 1-Click Demo Logins (Development Only) */}
+        {IS_DEMO_MODE && (
+          <>
+            <div className="space-y-2 pt-2">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-gray-400 block text-center">
+                Quick 1-Click Demo Login
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => handleDemoClick('CUSTOMER')}
+                  className="p-2.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-bold flex items-center justify-center space-x-1.5 transition"
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>Customer Demo</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => handleDemoClick('RESTAURANT_OWNER')}
+                  className="p-2.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold flex items-center justify-center space-x-1.5 transition"
+                >
+                  <Utensils className="w-3.5 h-3.5" />
+                  <span>Restaurant Demo</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => handleDemoClick('DELIVERY_PARTNER')}
+                  className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center justify-center space-x-1.5 transition"
+                >
+                  <Bike className="w-3.5 h-3.5" />
+                  <span>Rider Demo</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => handleDemoClick('ADMIN')}
+                  className="p-2.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold flex items-center justify-center space-x-1.5 transition"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Admin Demo</span>
+                </button>
+              </div>
+            </div>
 
-        <div className="relative my-4">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-gray-200" />
-          </div>
-          <div className="relative flex justify-center text-xs uppercase">
-            <span className="bg-white px-2 text-gray-400 font-bold">Or enter credentials</span>
-          </div>
-        </div>
+            <div className="relative my-4">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-gray-200" />
+              </div>
+              <div className="relative flex justify-center text-xs uppercase">
+                <span className="bg-white px-2 text-gray-400 font-bold">Or enter credentials</span>
+              </div>
+            </div>
+          </>
+        )}
 
         <form className="space-y-4" onSubmit={handleSubmit}>
           <div>
