@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { Restaurant, FoodItem, Category, Coupon } from '../../types';
 import { api } from '../../api/client';
 import { useCart } from '../../context/CartContext';
+import { useAddresses, getEffectiveCoordinates } from '../../context/AddressContext';
 import {
   Star,
   Clock,
@@ -17,6 +18,8 @@ import {
 
 export const RestaurantDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const { defaultAddress } = useAddresses();
+  const { latitude, longitude } = getEffectiveCoordinates(defaultAddress);
   const { items, addItem, updateItemQuantity, itemCount, totals } = useCart();
 
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
@@ -30,7 +33,7 @@ export const RestaurantDetailPage: React.FC = () => {
     const fetchDetail = async () => {
       setLoading(true);
       try {
-        const res: any = await api.get(`/restaurants/${id}`);
+        const res: any = await api.get(`/restaurants/${id}?lat=${latitude}&lng=${longitude}`);
         if (res.success) {
           setRestaurant(res.restaurant);
           setCategories(res.categories || []);
@@ -45,7 +48,7 @@ export const RestaurantDetailPage: React.FC = () => {
     };
 
     if (id) fetchDetail();
-  }, [id]);
+  }, [id, latitude, longitude]);
 
   if (loading || !restaurant) {
     return (

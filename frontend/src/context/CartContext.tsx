@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { CartItem, CartTotals } from '../types';
 import { api, ApiError } from '../api/client';
 import { useAuth } from './AuthContext';
+import { useAddresses, hasValidAddressCoordinates } from './AddressContext';
 
 interface CartContextType {
   items: CartItem[];
@@ -38,6 +39,7 @@ const defaultTotals: CartTotals = {
 
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
+  const { defaultAddress } = useAddresses();
   const [items, setItems] = useState<CartItem[]>([]);
   const [restaurantId, setRestaurantId] = useState<string | null>(null);
   const [restaurantName, setRestaurantName] = useState<string | null>(null);
@@ -61,9 +63,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
+      const effectiveAddressId =
+        addressId || (hasValidAddressCoordinates(defaultAddress) ? defaultAddress!.id : undefined);
       let query = '';
       const params = new URLSearchParams();
-      if (addressId) params.append('addressId', addressId);
+      if (effectiveAddressId) params.append('addressId', effectiveAddressId);
       if (couponCode) params.append('couponCode', couponCode);
       if (params.toString()) query = '?' + params.toString();
 
@@ -82,7 +86,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err) {
       console.error('Failed to load cart:', err);
     }
-  }, [user, couponCode]);
+  }, [user, couponCode, defaultAddress]);
 
   useEffect(() => {
     refreshCart();

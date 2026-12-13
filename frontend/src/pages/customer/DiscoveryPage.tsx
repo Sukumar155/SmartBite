@@ -2,10 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Restaurant } from '../../types';
 import { api } from '../../api/client';
+import { useAddresses, getEffectiveCoordinates } from '../../context/AddressContext';
 import { Search, Star, Clock, MapPin, Sparkles, Filter, Leaf } from 'lucide-react';
 import { FitnessFoodSection } from '../../components/fitness/FitnessFoodSection';
 
 export const DiscoveryPage: React.FC = () => {
+  const { defaultAddress } = useAddresses();
+  const { latitude, longitude } = getEffectiveCoordinates(defaultAddress);
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [search, setSearch] = useState<string>('');
@@ -20,6 +23,8 @@ export const DiscoveryPage: React.FC = () => {
       setLoading(true);
       try {
         const params = new URLSearchParams();
+        params.append('lat', String(latitude));
+        params.append('lng', String(longitude));
         if (search) params.append('search', search);
         if (selectedCuisine && selectedCuisine !== 'All') params.append('cuisine', selectedCuisine);
         params.append('sortBy', sortBy);
@@ -36,7 +41,7 @@ export const DiscoveryPage: React.FC = () => {
     };
 
     fetchRestaurants();
-  }, [search, selectedCuisine, sortBy]);
+  }, [search, selectedCuisine, sortBy, latitude, longitude]);
 
   return (
     <div className="space-y-8 animate-fadeIn">

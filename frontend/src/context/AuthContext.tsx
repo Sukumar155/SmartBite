@@ -1,6 +1,16 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { User, UserRole } from '../types';
-import { api } from '../api/client';
+import {
+  api,
+  ApiError,
+  clearStoredAuthTokens,
+  getStoredAccessToken,
+  getStoredRefreshToken,
+  registerAuthHandlers,
+  setStoredAuthTokens,
+  TOKEN_STORAGE_KEY,
+} from '../api/client';
 
 interface AuthContextType {
   user: User | null;
@@ -8,7 +18,7 @@ interface AuthContextType {
   isLoading: boolean;
   login: (email: string, password?: string) => Promise<void>;
   register: (data: any) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   quickSwitchRole: (role: UserRole) => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -40,40 +50,81 @@ export const DEMO_USERS: Record<UserRole, { email: string; name: string; passwor
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(localStorage.getItem('smartbite_token'));
+  const [token, setToken] = useState<string | null>(getStoredAccessToken());
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const navigate = useNavigate();
 
-  const refreshProfile = async () => {
+  const handleAuthRejected = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    if (window.location.pathname !== '/login') {
+      navigate('/login', { replace: true });
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    registerAuthHandlers({
+      onTokensRefreshed: (nextToken, nextUser) => {
+        setToken(nextToken);
+        if (nextUser) {
+          setUser(nextUser);
+        }
+      },
+      onAuthRejected: handleAuthRejected,
+    });
+  }, [handleAuthRejected]);
+
+  const refreshProfile = useCallback(async () => {
     try {
-      if (!localStorage.getItem('smartbite_token')) {
+      if (!getStoredAccessToken() && !getStoredRefreshToken()) {
         setUser(null);
-        setIsLoading(false);
+        setToken(null);
         return;
       }
       const res: any = await api.get('/auth/me');
       if (res.success) {
+        setToken(getStoredAccessToken());
         setUser(res.user);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load profile:', err);
-      localStorage.removeItem('smartbite_token');
-      setToken(null);
-      setUser(null);
+      // Clear login only if server rejected auth, not on network errors or 500s
+      if (err instanceof ApiError && (err.statusCode === 401 || err.statusCode === 403)) {
+        clearStoredAuthTokens();
+        setToken(null);
+        setUser(null);
+      }
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     refreshProfile();
-  }, []);
+  }, [refreshProfile]);
+
+  // Keep React auth state aligned if another browser tab logs in, switches roles, refreshes, or logs out
+  useEffect(() => {
+    const onStorageChange = (event: StorageEvent) => {
+      if (event.key !== TOKEN_STORAGE_KEY) return;
+      const nextToken = event.newValue;
+      setToken(nextToken);
+      if (!nextToken) {
+        setUser(null);
+      } else {
+        refreshProfile();
+      }
+    };
+    window.addEventListener('storage', onStorageChange);
+    return () => window.removeEventListener('storage', onStorageChange);
+  }, [refreshProfile]);
 
   const login = async (email: string, password = 'Password@123') => {
     setIsLoading(true);
     try {
       const res: any = await api.post('/auth/login', { email, password });
       if (res.success) {
-        localStorage.setItem('smartbite_token', res.token);
+        setStoredAuthTokens(res.token, res.refreshToken ?? null);
         setToken(res.token);
         setUser(res.user);
       }
@@ -87,7 +138,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const res: any = await api.post('/auth/register', data);
       if (res.success) {
-        localStorage.setItem('smartbite_token', res.token);
+        setStoredAuthTokens(res.token, res.refreshToken ?? null);
         setToken(res.token);
         setUser(res.user);
       }
@@ -96,15 +147,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const logout = () => {
-    localStorage.removeItem('smartbite_token');
-    setToken(null);
-    setUser(null);
+  const logout = async () => {
+    const currentAccessToken = getStoredAccessToken();
+    const currentRefreshToken = getStoredRefreshToken();
+    try {
+      if (currentAccessToken || currentRefreshToken) {
+        await api.post(
+          '/auth/logout',
+          currentRefreshToken ? { refreshToken: currentRefreshToken } : {},
+          {
+            skipAuthRefresh: true,
+            headers: currentAccessToken ? { Authorization: `Bearer ${currentAccessToken}` } : undefined,
+          }
+        );
+      }
+    } catch (err) {
+      console.error('Logout request failed:', err);
+    } finally {
+      clearStoredAuthTokens();
+      setToken(null);
+      setUser(null);
+    }
   };
 
   const quickSwitchRole = async (role: UserRole) => {
     const demo = DEMO_USERS[role];
-    await login(demo.email, demo.password);
+    const prevAccessToken = getStoredAccessToken();
+    const prevRefreshToken = getStoredRefreshToken();
+
+    setIsLoading(true);
+    // Never retain the previous account's refresh token when switching accounts
+    clearStoredAuthTokens();
+    setToken(null);
+
+    try {
+      if (prevRefreshToken || prevAccessToken) {
+        try {
+          await api.post(
+            '/auth/logout',
+            prevRefreshToken ? { refreshToken: prevRefreshToken } : {},
+            {
+              skipAuthRefresh: true,
+              headers: prevAccessToken ? { Authorization: `Bearer ${prevAccessToken}` } : undefined,
+            }
+          );
+        } catch {
+          // Best-effort revocation before switching demo accounts
+        }
+      }
+
+      const res: any = await api.post('/auth/login', {
+        email: demo.email,
+        password: demo.password,
+      });
+      if (res.success) {
+        setStoredAuthTokens(res.token, res.refreshToken ?? null);
+        setToken(res.token);
+        setUser(res.user);
+      }
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (

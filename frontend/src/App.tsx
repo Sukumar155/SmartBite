@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { AddressProvider } from './context/AddressContext';
 import { CartProvider } from './context/CartContext';
 
 // Layouts
@@ -14,6 +15,7 @@ import { DiscoveryPage } from './pages/customer/DiscoveryPage';
 import { RestaurantDetailPage } from './pages/customer/RestaurantDetailPage';
 import { CartPage } from './pages/customer/CartPage';
 import { CheckoutPage } from './pages/customer/CheckoutPage';
+import { AddressesPage } from './pages/customer/AddressesPage';
 import { OrderTrackingPage } from './pages/customer/OrderTrackingPage';
 import { OrderHistoryPage } from './pages/customer/OrderHistoryPage';
 import { SupportPage } from './pages/customer/SupportPage';
@@ -77,7 +79,8 @@ export const App: React.FC = () => {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <CartProvider>
+        <AddressProvider>
+          <CartProvider>
           <Routes>
             {/* Customer & Public Routes */}
             <Route path="/" element={<CustomerLayout />}>
@@ -85,6 +88,14 @@ export const App: React.FC = () => {
               <Route path="restaurant/:id" element={<RestaurantDetailPage />} />
               <Route path="cart" element={<CartPage />} />
               <Route path="checkout" element={<CheckoutPage />} />
+              <Route
+                path="addresses"
+                element={
+                  <ProtectedRoute allowedRoles={['CUSTOMER', 'ADMIN']}>
+                    <AddressesPage />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="orders/:id" element={<OrderTrackingPage />} />
               <Route path="orders" element={<OrderHistoryPage />} />
               <Route path="support" element={<SupportPage />} />
@@ -174,7 +185,8 @@ export const App: React.FC = () => {
             {/* Catch-all */}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-        </CartProvider>
+          </CartProvider>
+        </AddressProvider>
       </AuthProvider>
     </BrowserRouter>
   );

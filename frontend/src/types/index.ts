@@ -17,6 +17,7 @@ export interface UserAddress {
   address_line1: string;
   address_line2?: string;
   landmark?: string;
+  locality?: string;
   city: string;
   state: string;
   postal_code: string;
