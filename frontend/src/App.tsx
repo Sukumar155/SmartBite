@@ -18,6 +18,12 @@ import { OrderTrackingPage } from './pages/customer/OrderTrackingPage';
 import { OrderHistoryPage } from './pages/customer/OrderHistoryPage';
 import { SupportPage } from './pages/customer/SupportPage';
 
+// Fitness Pages
+import { FitnessDashboardPage } from './pages/fitness/FitnessDashboardPage';
+import { FitnessOnboardingPage } from './pages/fitness/FitnessOnboardingPage';
+import { FitnessProfilePage } from './pages/fitness/FitnessProfilePage';
+import { FitnessReportsPage } from './pages/fitness/FitnessReportsPage';
+
 // Restaurant Pages
 import { RestaurantDashboard } from './pages/restaurant/RestaurantDashboard';
 import { OrderQueue } from './pages/restaurant/OrderQueue';
@@ -84,6 +90,39 @@ export const App: React.FC = () => {
               <Route path="support" element={<SupportPage />} />
               <Route path="login" element={<LoginPage />} />
               <Route path="register" element={<RegisterPage />} />
+              {/* Fitness Wellness Assistant Routes */}
+              <Route
+                path="fitness"
+                element={
+                  <ProtectedRoute allowedRoles={['CUSTOMER', 'ADMIN']}>
+                    <FitnessDashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="fitness/onboarding"
+                element={
+                  <ProtectedRoute allowedRoles={['CUSTOMER', 'ADMIN']}>
+                    <FitnessOnboardingPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="fitness/profile"
+                element={
+                  <ProtectedRoute allowedRoles={['CUSTOMER', 'ADMIN']}>
+                    <FitnessProfilePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="fitness/reports"
+                element={
+                  <ProtectedRoute allowedRoles={['CUSTOMER', 'ADMIN']}>
+                    <FitnessReportsPage />
+                  </ProtectedRoute>
+                }
+              />
             </Route>
 
             {/* Restaurant Portal */}

@@ -16,6 +16,7 @@ import couponRoutes from './modules/coupons/couponRoutes.js';
 import reviewRoutes from './modules/reviews/reviewRoutes.js';
 import supportRoutes from './modules/support/supportRoutes.js';
 import adminRoutes from './modules/admin/adminRoutes.js';
+import fitnessRoutes from './modules/fitness/fitnessRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 const app = express();
@@ -53,6 +54,7 @@ app.use('/api/coupons', couponRoutes);
 app.use('/api/reviews', reviewRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/fitness', fitnessRoutes);
 
 // Static frontend serving if built
 const frontendDist = path.resolve(process.cwd(), '../frontend/dist');

@@ -265,3 +265,167 @@ CREATE INDEX IF NOT EXISTS idx_coupons_code ON coupons(code);
 CREATE INDEX IF NOT EXISTS idx_reviews_restaurant ON reviews(restaurant_id);
 CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status);
 CREATE INDEX IF NOT EXISTS idx_audit_events_entity ON audit_events(entity, entity_id);
+
+-- =========================================================================
+-- Smart Fitness Monitor — Tables, Constraints, and Indexes
+-- =========================================================================
+
+CREATE TABLE IF NOT EXISTS fitness_profiles (
+  id TEXT PRIMARY KEY,
+  user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name VARCHAR(255) NOT NULL,
+  age INTEGER NOT NULL CHECK (age > 0),
+  gender_optional VARCHAR(50),
+  height NUMERIC(5,2) NOT NULL CHECK (height > 0),
+  weight NUMERIC(5,2) NOT NULL CHECK (weight > 0),
+  fitness_goal VARCHAR(100) NOT NULL,
+  activity_level_input VARCHAR(50) NOT NULL,
+  average_daily_steps INTEGER NOT NULL CHECK (average_daily_steps >= 0),
+  gym_status VARCHAR(50) NOT NULL,
+  workout_type VARCHAR(100),
+  workout_frequency INTEGER DEFAULT 0 CHECK (workout_frequency >= 0),
+  preferred_workout_time VARCHAR(50),
+  dietary_preference VARCHAR(100),
+  sleep_duration NUMERIC(4,1) NOT NULL,
+  water_intake NUMERIC(4,1) NOT NULL,
+  limitations_text TEXT,
+  onboarding_completed BOOLEAN DEFAULT true,
+  fitness_food_suggestions_enabled BOOLEAN DEFAULT true,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS daily_activity (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  steps INTEGER CHECK (steps >= 0),
+  calories_burned NUMERIC(8,2) CHECK (calories_burned >= 0),
+  active_minutes INTEGER CHECK (active_minutes >= 0),
+  distance NUMERIC(8,2) CHECK (distance >= 0),
+  water_intake NUMERIC(5,2) CHECK (water_intake >= 0),
+  sleep_hours NUMERIC(4,1) CHECK (sleep_hours >= 0),
+  workout_minutes INTEGER CHECK (workout_minutes >= 0),
+  source VARCHAR(50) NOT NULL DEFAULT 'MANUAL',
+  source_record_id TEXT,
+  is_reliable BOOLEAN DEFAULT true,
+  notes TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  CONSTRAINT uq_daily_activity UNIQUE (user_id, date, source)
+);
+
+CREATE TABLE IF NOT EXISTS workout_history (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  workout_type VARCHAR(100) NOT NULL,
+  duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+  intensity_band VARCHAR(50) NOT NULL CHECK (intensity_band IN ('LIGHT', 'MODERATE', 'HIGH', 'EXTREME')),
+  completed BOOLEAN DEFAULT true,
+  source VARCHAR(50) NOT NULL DEFAULT 'MANUAL',
+  notes TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fitness_goals (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  goal_type VARCHAR(100) NOT NULL,
+  target_metric VARCHAR(100) NOT NULL,
+  target_value NUMERIC(10,2) NOT NULL,
+  start_date DATE NOT NULL,
+  end_date DATE,
+  status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'COMPLETED', 'PAUSED', 'ABANDONED')),
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fitness_recommendations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  recommendation_type VARCHAR(50) NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  description TEXT NOT NULL,
+  target VARCHAR(100),
+  priority VARCHAR(50) NOT NULL DEFAULT 'MEDIUM' CHECK (priority IN ('LOW', 'MEDIUM', 'HIGH')),
+  completed BOOLEAN DEFAULT false,
+  rationale TEXT,
+  safety_level VARCHAR(50) NOT NULL DEFAULT 'SAFE',
+  input_snapshot_id TEXT,
+  rule_version VARCHAR(50) NOT NULL DEFAULT '1.0.0',
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  completed_at TIMESTAMP WITH TIME ZONE
+);
+
+CREATE TABLE IF NOT EXISTS fitness_progress (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  metric VARCHAR(100) NOT NULL,
+  target_value NUMERIC(10,2) NOT NULL,
+  actual_value NUMERIC(10,2),
+  completion_percent NUMERIC(5,2),
+  baseline_value NUMERIC(10,2),
+  adjustment_reason TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  id TEXT PRIMARY KEY,
+  user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  inactivity_enabled BOOLEAN DEFAULT true,
+  step_proximity_enabled BOOLEAN DEFAULT true,
+  workout_reminder_enabled BOOLEAN DEFAULT true,
+  hydration_enabled BOOLEAN DEFAULT true,
+  recovery_enabled BOOLEAN DEFAULT true,
+  quiet_hours_start VARCHAR(10) DEFAULT '22:00',
+  quiet_hours_end VARCHAR(10) DEFAULT '07:00',
+  daily_limit INTEGER DEFAULT 3,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fitness_input_snapshots (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  profile_version VARCHAR(50),
+  activity_window JSONB,
+  workout_window JSONB,
+  data_status VARCHAR(50) NOT NULL,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fitness_target_history (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  metric VARCHAR(100) NOT NULL,
+  old_target NUMERIC(10,2),
+  new_target NUMERIC(10,2) NOT NULL,
+  reason TEXT,
+  rule_version VARCHAR(50) NOT NULL DEFAULT '1.0.0',
+  effective_date DATE NOT NULL,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fitness_notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type VARCHAR(50) NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  message TEXT NOT NULL,
+  link_url VARCHAR(255),
+  is_read BOOLEAN DEFAULT false,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Fitness Indexes
+CREATE INDEX IF NOT EXISTS idx_fitness_profiles_user ON fitness_profiles(user_id);
+CREATE INDEX IF NOT EXISTS idx_daily_activity_user_date ON daily_activity(user_id, date);
+CREATE INDEX IF NOT EXISTS idx_workout_history_user_date ON workout_history(user_id, date);
+CREATE INDEX IF NOT EXISTS idx_fitness_goals_user_status ON fitness_goals(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_fitness_recommendations_user_date ON fitness_recommendations(user_id, date);
+CREATE INDEX IF NOT EXISTS idx_fitness_progress_user_date ON fitness_progress(user_id, date);
+CREATE INDEX IF NOT EXISTS idx_fitness_target_history_user ON fitness_target_history(user_id);
+CREATE INDEX IF NOT EXISTS idx_fitness_notifications_user ON fitness_notifications(user_id, is_read);

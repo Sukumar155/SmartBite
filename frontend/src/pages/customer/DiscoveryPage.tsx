@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Restaurant } from '../../types';
 import { api } from '../../api/client';
 import { Search, Star, Clock, MapPin, Sparkles, Filter, Leaf } from 'lucide-react';
+import { FitnessFoodSection } from '../../components/fitness/FitnessFoodSection';
 
 export const DiscoveryPage: React.FC = () => {
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
@@ -79,6 +80,9 @@ export const DiscoveryPage: React.FC = () => {
         {/* Decorative Background Blob */}
         <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-white/10 rounded-l-full transform translate-x-12 hidden lg:block" />
       </div>
+
+      {/* Goal-aligned Fitness Food Recommendations (conditionally shown for customers) */}
+      <FitnessFoodSection />
 
       {/* Filter & Sort Controls */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">

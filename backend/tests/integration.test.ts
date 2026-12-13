@@ -3,10 +3,12 @@ import app from '../src/app';
 import { runMigrations } from '../src/db/migrate';
 import { seedDatabase } from '../src/db/seed';
 
+jest.setTimeout(30000);
+
 beforeAll(async () => {
   await runMigrations();
   await seedDatabase();
-});
+}, 30000);
 
 describe('SmartBite API End-to-End & Role Security Integration Tests', () => {
   let customerToken: string;

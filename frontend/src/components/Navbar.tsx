@@ -11,6 +11,7 @@ import {
   Shield,
   HelpCircle,
   Clock,
+  Activity,
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
@@ -100,9 +101,18 @@ export const Navbar: React.FC = () => {
               </nav>
             )}
 
-            {/* Customer specific links: Cart & Orders */}
+            {/* Customer specific links: Cart & Orders & Fitness */}
             {(!user || user.role === 'CUSTOMER') && (
               <div className="flex items-center space-x-3">
+                <Link
+                  to="/fitness"
+                  className="flex items-center space-x-1.5 text-gray-700 hover:text-emerald-600 font-semibold text-sm px-2.5 py-1.5 rounded-lg hover:bg-emerald-50 transition"
+                  title="Smart Fitness Monitor"
+                >
+                  <Activity className="w-4 h-4 text-emerald-500" />
+                  <span className="hidden sm:inline">Fitness</span>
+                </Link>
+
                 <Link
                   to="/orders"
                   className="flex items-center space-x-1 text-gray-700 hover:text-orange-500 font-medium text-sm px-2.5 py-1.5 rounded-lg hover:bg-gray-100 transition"
