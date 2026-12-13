@@ -2,7 +2,9 @@ import { query } from '../src/db/index';
 import { runMigrations } from '../src/db/migrate';
 import { seedDatabase } from '../src/db/seed';
 
-jest.setTimeout(60000);
+// Fresh PGlite databases take ~90s for migrations + ~35s for seeding because
+// DDL runs in single-threaded WASM. Real Postgres is far faster.
+jest.setTimeout(240000);
 
 const REQUIRED_TABLES = [
   'schema_migrations',
@@ -52,7 +54,7 @@ const REQUIRED_TABLES = [
 beforeAll(async () => {
   await runMigrations();
   await seedDatabase();
-}, 60000);
+}, 240000);
 
 describe('Database Schema Hardening, Constraints & Seeding Tests', () => {
   it('1. All required tables and orderable_restaurants view exist', async () => {
