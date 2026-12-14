@@ -51,7 +51,7 @@ export const CartPage: React.FC = () => {
         </div>
         <h2 className="text-xl font-bold text-gray-900">Your cart is empty</h2>
         <p className="text-xs text-gray-500 mt-1 mb-6">
-          Explore top restaurants in Indiranagar and add some tasty dishes!
+          Explore top restaurants near you and add some tasty dishes!
         </p>
         <Link
           to="/"

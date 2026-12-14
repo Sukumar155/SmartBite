@@ -3,6 +3,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { query, transaction } from '../../db/index.js';
 import { listUserNotifications, markUserNotificationRead } from '../../services/notificationService.js';
+import { resolveIndianLocationCoordinates } from '../../data/indianLocations.js';
+import { calculateDistanceKm } from '../../services/locationService.js';
 
 const addressSchema = z.object({
   label: z.string().default('Home'),
@@ -15,8 +17,8 @@ const addressSchema = z.object({
   state: z.string().min(2, 'State is required'),
   postalCode: z.string().min(4, 'Postal code is required').optional(),
   pincode: z.string().min(4, 'Pincode is required').optional(),
-  latitude: z.number().min(-90).max(90),
-  longitude: z.number().min(-180).max(180),
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
   isDefault: z.boolean().default(false),
 }).refine((val) => Boolean(val.addressLine1 || val.addressLine), {
   message: 'Address line is required',
@@ -25,6 +27,88 @@ const addressSchema = z.object({
   message: 'Postal code / pincode is required',
   path: ['postalCode'],
 });
+
+function resolveServerAddressLocation(params: {
+  state: string;
+  city: string;
+  clientLatitude?: number;
+  clientLongitude?: number;
+  forceRecalculate?: boolean;
+}): { state: string; city: string; latitude: number; longitude: number } {
+  const isProd = process.env.NODE_ENV === 'production';
+  const resolved = resolveIndianLocationCoordinates(params.state, params.city);
+
+  if (isProd) {
+    if (!resolved) {
+      const err: any = new Error(
+        `Please select a valid Indian state and city/town from the supported locations list.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+    return {
+      state: resolved.canonicalState,
+      city: resolved.canonicalCity,
+      latitude: resolved.latitude,
+      longitude: resolved.longitude,
+    };
+  }
+
+  const hasClientCoords =
+    typeof params.clientLatitude === 'number' &&
+    typeof params.clientLongitude === 'number' &&
+    Number.isFinite(params.clientLatitude) &&
+    Number.isFinite(params.clientLongitude) &&
+    !(params.clientLatitude === 0 && params.clientLongitude === 0);
+
+  if (resolved) {
+    if (params.forceRecalculate || !hasClientCoords) {
+      return {
+        state: resolved.canonicalState,
+        city: resolved.canonicalCity,
+        latitude: resolved.latitude,
+        longitude: resolved.longitude,
+      };
+    }
+
+    const clientDist = calculateDistanceKm(
+      params.clientLatitude!,
+      params.clientLongitude!,
+      resolved.latitude,
+      resolved.longitude
+    );
+    if (clientDist > 25) {
+      return {
+        state: resolved.canonicalState,
+        city: resolved.canonicalCity,
+        latitude: resolved.latitude,
+        longitude: resolved.longitude,
+      };
+    }
+
+    return {
+      state: resolved.canonicalState,
+      city: resolved.canonicalCity,
+      latitude: params.clientLatitude!,
+      longitude: params.clientLongitude!,
+    };
+  }
+
+  if (hasClientCoords) {
+    return {
+      state: params.state.trim(),
+      city: params.city.trim(),
+      latitude: params.clientLatitude!,
+      longitude: params.clientLongitude!,
+    };
+  }
+
+  const err: any = new Error(
+    `Could not determine coordinates for "${params.city}, ${params.state}". Please select a valid state and city.`
+  );
+  err.statusCode = 400;
+  throw err;
+}
 
 export async function getAddresses(req: Request, res: Response, next: NextFunction) {
   try {
@@ -52,6 +136,12 @@ export async function addAddress(req: Request, res: Response, next: NextFunction
     const line1 = (data.addressLine1 || data.addressLine)!;
     const pincode = (data.postalCode || data.pincode)!;
     const locality = data.locality || data.landmark || data.addressLine2 || null;
+    const location = resolveServerAddressLocation({
+      state: data.state,
+      city: data.city,
+      clientLatitude: data.latitude,
+      clientLongitude: data.longitude,
+    });
 
     const created = await transaction(async (client) => {
       if (data.isDefault) {
@@ -76,11 +166,11 @@ export async function addAddress(req: Request, res: Response, next: NextFunction
           data.addressLine2 || null,
           data.landmark || null,
           locality,
-          data.city,
-          data.state,
+          location.city,
+          location.state,
           pincode,
-          data.latitude,
-          data.longitude,
+          location.latitude,
+          location.longitude,
           data.isDefault,
         ]
       );
@@ -95,11 +185,11 @@ export async function addAddress(req: Request, res: Response, next: NextFunction
           data.label,
           line1,
           locality,
-          data.city,
-          data.state,
+          location.city,
+          location.state,
           pincode,
-          data.latitude,
-          data.longitude,
+          location.latitude,
+          location.longitude,
           data.isDefault,
         ]
       );
@@ -126,6 +216,34 @@ export async function updateAddress(req: Request, res: Response, next: NextFunct
     const locality = data.locality || data.landmark || data.addressLine2 || null;
 
     const updated = await transaction(async (client) => {
+      const existingRes = await client.query<{ state: string; city: string }>(
+        `SELECT state, city FROM user_addresses WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [id, req.user!.id]
+      );
+
+      if (existingRes.rows.length === 0) {
+        const err: any = new Error('Address not found or unauthorized');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      const existing = existingRes.rows[0];
+      const existingResolved = resolveIndianLocationCoordinates(existing.state || '', existing.city || '');
+      const nextResolved = resolveIndianLocationCoordinates(data.state, data.city);
+      const prevStateKey = (existingResolved?.canonicalState || existing.state || '').trim().toLowerCase();
+      const prevCityKey = (existingResolved?.canonicalCity || existing.city || '').trim().toLowerCase();
+      const nextStateKey = (nextResolved?.canonicalState || data.state).trim().toLowerCase();
+      const nextCityKey = (nextResolved?.canonicalCity || data.city).trim().toLowerCase();
+      const stateOrCityChanged = prevStateKey !== nextStateKey || prevCityKey !== nextCityKey;
+
+      const location = resolveServerAddressLocation({
+        state: data.state,
+        city: data.city,
+        clientLatitude: data.latitude,
+        clientLongitude: data.longitude,
+        forceRecalculate: stateOrCityChanged,
+      });
+
       if (data.isDefault) {
         await client.query(`UPDATE user_addresses SET is_default = false, updated_at = NOW() WHERE user_id = $1`, [
           req.user!.id,
@@ -148,22 +266,16 @@ export async function updateAddress(req: Request, res: Response, next: NextFunct
           data.addressLine2 || null,
           data.landmark || null,
           locality,
-          data.city,
-          data.state,
+          location.city,
+          location.state,
           pincode,
-          data.latitude,
-          data.longitude,
+          location.latitude,
+          location.longitude,
           data.isDefault,
           id,
           req.user!.id,
         ]
       );
-
-      if (resUpdate.rows.length === 0) {
-        const err: any = new Error('Address not found or unauthorized');
-        err.statusCode = 404;
-        throw err;
-      }
 
       await client.query(
         `INSERT INTO addresses (
@@ -186,11 +298,11 @@ export async function updateAddress(req: Request, res: Response, next: NextFunct
           data.label,
           line1,
           locality,
-          data.city,
-          data.state,
+          location.city,
+          location.state,
           pincode,
-          data.latitude,
-          data.longitude,
+          location.latitude,
+          location.longitude,
           data.isDefault,
         ]
       );

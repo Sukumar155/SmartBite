@@ -114,7 +114,11 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       const distanceKm = routeEstimate.distanceKm;
 
       if (!isWithinServiceRadius(restaurant.latitude, restaurant.longitude, address.latitude, address.longitude, restaurant.delivery_radius_km)) {
-        throw new Error(`Delivery address is outside the restaurant's maximum service radius of ${restaurant.delivery_radius_km} km.`);
+        const err: any = new Error(
+          `Delivery address is outside the restaurant's maximum service radius of ${restaurant.delivery_radius_km} km.`
+        );
+        err.statusCode = 400;
+        throw err;
       }
 
       // 5. Atomic Coupon Validation & Consumption (Rule 8)

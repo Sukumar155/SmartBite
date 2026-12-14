@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import { DbClient, query, transaction } from './index.js';
+import { resolveIndianLocationCoordinates } from '../data/indianLocations.js';
+import { calculateDistanceKm } from '../services/locationService.js';
 
 interface MigrationStep {
   version: string;
@@ -143,6 +145,93 @@ export async function backfillAddresses(client: DbClient): Promise<void> {
     FROM addresses a
     ON CONFLICT (id) DO NOTHING
   `);
+}
+
+export interface AddressRepairReport {
+  userAddressesUpdated: number;
+  addressesUpdated: number;
+  totalRowsChanged: number;
+  repairedAddressIds: string[];
+}
+
+export async function repairSavedAddressCoordinates(client: DbClient): Promise<AddressRepairReport> {
+  const repairedIds = new Set<string>();
+  let userAddressesUpdated = 0;
+  let addressesUpdated = 0;
+
+  const isMissingOrWrong = (
+    latVal: unknown,
+    lngVal: unknown,
+    targetLat: number,
+    targetLng: number
+  ): boolean => {
+    if (latVal === null || latVal === undefined || lngVal === null || lngVal === undefined) {
+      return true;
+    }
+    const lat = Number(latVal);
+    const lng = Number(lngVal);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
+    if (lat === 0 && lng === 0) return true;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return true;
+    return calculateDistanceKm(lat, lng, targetLat, targetLng) > 25;
+  };
+
+  const uaRows = await client.query<{
+    id: string;
+    state: string;
+    city: string;
+    latitude: number | string | null;
+    longitude: number | string | null;
+  }>(`SELECT id, state, city, latitude, longitude FROM user_addresses`);
+
+  for (const row of uaRows.rows) {
+    const resolved = resolveIndianLocationCoordinates(row.state || '', row.city || '');
+    if (!resolved) continue;
+    if (!isMissingOrWrong(row.latitude, row.longitude, resolved.latitude, resolved.longitude)) {
+      continue;
+    }
+
+    await client.query(
+      `UPDATE user_addresses
+       SET state = $1, city = $2, latitude = $3, longitude = $4, updated_at = NOW()
+       WHERE id = $5`,
+      [resolved.canonicalState, resolved.canonicalCity, resolved.latitude, resolved.longitude, row.id]
+    );
+    userAddressesUpdated++;
+    repairedIds.add(row.id);
+  }
+
+  const addrRows = await client.query<{
+    id: string;
+    state: string;
+    city: string;
+    latitude: number | string | null;
+    longitude: number | string | null;
+  }>(`SELECT id, state, city, latitude, longitude FROM addresses`);
+
+  for (const row of addrRows.rows) {
+    const resolved = resolveIndianLocationCoordinates(row.state || '', row.city || '');
+    if (!resolved) continue;
+    if (!isMissingOrWrong(row.latitude, row.longitude, resolved.latitude, resolved.longitude)) {
+      continue;
+    }
+
+    await client.query(
+      `UPDATE addresses
+       SET state = $1, city = $2, latitude = $3, longitude = $4, updated_at = NOW()
+       WHERE id = $5`,
+      [resolved.canonicalState, resolved.canonicalCity, resolved.latitude, resolved.longitude, row.id]
+    );
+    addressesUpdated++;
+    repairedIds.add(row.id);
+  }
+
+  return {
+    userAddressesUpdated,
+    addressesUpdated,
+    totalRowsChanged: userAddressesUpdated + addressesUpdated,
+    repairedAddressIds: Array.from(repairedIds),
+  };
 }
 
 const MIGRATIONS: MigrationStep[] = [
@@ -528,6 +617,16 @@ const MIGRATIONS: MigrationStep[] = [
     name: 'Normalize legacy user_addresses.locality before syncing addresses and user_addresses',
     up: async (client) => {
       await backfillAddresses(client);
+    },
+  },
+  {
+    version: '007_repair_address_coordinates',
+    name: 'Repair missing or clearly wrong coordinates on saved addresses without overwriting valid ones',
+    up: async (client) => {
+      const summary = await repairSavedAddressCoordinates(client);
+      console.log(
+        `[Address Repair] Updated ${summary.userAddressesUpdated} user_addresses rows and ${summary.addressesUpdated} addresses rows (${summary.repairedAddressIds.length} distinct addresses repaired).`
+      );
     },
   },
 ];

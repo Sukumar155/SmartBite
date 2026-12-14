@@ -9,14 +9,14 @@ import { FitnessFoodSection } from '../../components/fitness/FitnessFoodSection'
 export const DiscoveryPage: React.FC = () => {
   const { defaultAddress } = useAddresses();
   const { latitude, longitude } = getEffectiveCoordinates(defaultAddress);
+  const activeCity = defaultAddress?.city?.trim() || 'Bengaluru';
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [search, setSearch] = useState<string>('');
   const [selectedCuisine, setSelectedCuisine] = useState<string>('');
-  const [vegOnly, setVegOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<string>('rating');
 
-  const cuisines = ['All', 'Biryani', 'North Indian', 'South Indian', 'Mughlai', 'Punjabi', 'Breakfast'];
+  const cuisines = ['All', 'Biryani', 'South Indian', 'North Indian', 'Healthy Bowls', 'Chettinad', 'Breakfast'];
 
   useEffect(() => {
     const fetchRestaurants = async () => {
@@ -25,6 +25,7 @@ export const DiscoveryPage: React.FC = () => {
         const params = new URLSearchParams();
         params.append('lat', String(latitude));
         params.append('lng', String(longitude));
+        params.append('city', activeCity);
         if (search) params.append('search', search);
         if (selectedCuisine && selectedCuisine !== 'All') params.append('cuisine', selectedCuisine);
         params.append('sortBy', sortBy);
@@ -41,7 +42,7 @@ export const DiscoveryPage: React.FC = () => {
     };
 
     fetchRestaurants();
-  }, [search, selectedCuisine, sortBy, latitude, longitude]);
+  }, [search, selectedCuisine, sortBy, latitude, longitude, activeCity]);
 
   return (
     <div className="space-y-8 animate-fadeIn">
@@ -50,7 +51,7 @@ export const DiscoveryPage: React.FC = () => {
         <div className="relative z-10 max-w-2xl space-y-4">
           <div className="inline-flex items-center space-x-2 bg-white/20 backdrop-blur-md px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider">
             <Sparkles className="w-4 h-4 text-amber-200" />
-            <span>Superfast Meal Delivery in Indiranagar</span>
+            <span>Superfast Meal Delivery in {activeCity}</span>
           </div>
           <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-tight">
             Crave it? Get it hot at your doorstep.
@@ -140,10 +141,33 @@ export const DiscoveryPage: React.FC = () => {
           ))}
         </div>
       ) : restaurants.length === 0 ? (
-        <div className="text-center py-16 bg-white rounded-3xl border border-gray-200 p-8">
-          <UtensilsIcon className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-          <h3 className="text-lg font-bold text-gray-800">No restaurants match your filter</h3>
-          <p className="text-sm text-gray-500 mt-1">Try searching for a different cuisine or resetting your filters.</p>
+        <div className="text-center py-16 bg-white rounded-3xl border border-gray-200 p-8 space-y-3">
+          <MapPin className="w-12 h-12 text-orange-300 mx-auto" />
+          {!search && (!selectedCuisine || selectedCuisine === 'All') ? (
+            <>
+              <h3 className="text-lg font-bold text-gray-900">We don&apos;t deliver here yet</h3>
+              <p className="text-sm text-gray-500 max-w-md mx-auto">
+                No SmartBite partner kitchens are available for <strong>{activeCity}</strong> yet.
+                Switch or add another saved address to explore nearby restaurants.
+              </p>
+              <div>
+                <Link
+                  to="/addresses"
+                  className="inline-flex items-center space-x-2 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow transition"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>Change Delivery Address</span>
+                </Link>
+              </div>
+            </>
+          ) : (
+            <>
+              <h3 className="text-lg font-bold text-gray-800">No restaurants match your filter</h3>
+              <p className="text-sm text-gray-500 mt-1">
+                Try searching for a different cuisine or resetting your filters.
+              </p>
+            </>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">

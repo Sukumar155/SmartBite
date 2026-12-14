@@ -56,12 +56,27 @@ export async function getCart(req: Request, res: Response, next: NextFunction) {
       [cart.id]
     );
 
-    // Calculate distance if address provided (ownership-checked)
+    // Calculate distance & deliverability if address provided (ownership-checked)
     let distanceKm = 2.5;
+    let deliveryCheck: {
+      hasAddress: boolean;
+      isDeliverable: boolean;
+      distanceKm: number;
+      deliveryRadiusKm: number;
+      restaurantCity: string | null;
+      addressCity: string | null;
+    } | null = null;
+
     if (addressId) {
-      let addrRes = await query('SELECT latitude, longitude FROM user_addresses WHERE id = $1 AND user_id = $2', [addressId, userId]);
+      let addrRes = await query<{ latitude: number; longitude: number; city: string }>(
+        'SELECT latitude, longitude, city FROM user_addresses WHERE id = $1 AND user_id = $2',
+        [addressId, userId]
+      );
       if (addrRes.rows.length === 0) {
-        addrRes = await query('SELECT latitude, longitude FROM addresses WHERE id = $1 AND user_id = $2', [addressId, userId]);
+        addrRes = await query<{ latitude: number; longitude: number; city: string }>(
+          'SELECT latitude, longitude, city FROM addresses WHERE id = $1 AND user_id = $2',
+          [addressId, userId]
+        );
       }
       if (addrRes.rows.length > 0 && restaurant) {
         distanceKm = calculateDistanceKm(
@@ -70,6 +85,15 @@ export async function getCart(req: Request, res: Response, next: NextFunction) {
           addrRes.rows[0].latitude,
           addrRes.rows[0].longitude
         );
+        const radiusKm = Number(restaurant.delivery_radius_km || 10);
+        deliveryCheck = {
+          hasAddress: true,
+          isDeliverable: distanceKm <= radiusKm,
+          distanceKm,
+          deliveryRadiusKm: radiusKm,
+          restaurantCity: restaurant.city || null,
+          addressCity: addrRes.rows[0].city || null,
+        };
       }
     }
 
@@ -108,12 +132,15 @@ export async function getCart(req: Request, res: Response, next: NextFunction) {
         id: cart.id,
         restaurantId: cart.restaurant_id,
         restaurantName: restaurant?.name,
+        restaurantCity: restaurant?.city,
+        deliveryRadiusKm: restaurant?.delivery_radius_km ? Number(restaurant.delivery_radius_km) : null,
         restaurantImage: restaurant?.image_url,
         isRestaurantOpen: restaurant?.is_open && restaurant?.is_online,
       },
       items: itemsRes.rows,
       totals,
       distanceKm,
+      deliveryCheck,
     });
   } catch (err) {
     next(err);

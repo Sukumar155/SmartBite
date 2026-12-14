@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { transaction } from './index.js';
 import { runMigrations } from './migrate.js';
+import { seedCityRestaurants } from './seedCities.js';
 
 function isoDateDaysAgo(daysAgo: number): string {
   const d = new Date();
@@ -207,6 +208,9 @@ export async function seedDatabase() {
         ('fav-02', $3, NULL, 'food-08')
       ON CONFLICT DO NOTHING;
     `, [customer1Id, rest1Id, personaGymId]);
+
+    // 5d. Multi-city Tamil Nadu restaurants, menus & city owner accounts (additive & idempotent)
+    await seedCityRestaurants(client, passwordHash);
 
     // 6. Coupons
     await client.query(`

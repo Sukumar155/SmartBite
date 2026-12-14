@@ -17,14 +17,29 @@ import {
 export const CheckoutPage: React.FC = () => {
   const { user } = useAuth();
   const { addresses, defaultAddress, refreshAddresses } = useAddresses();
-  const { items, totals, couponCode, refreshCart } = useCart();
+  const { items, restaurantName, totals, deliveryCheck, couponCode, refreshCart, clearCart } = useCart();
   const navigate = useNavigate();
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'CARD' | 'NET_BANKING' | 'WALLET' | 'COD'>('UPI');
   const [specialInstructions, setSpecialInstructions] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const [clearingCart, setClearingCart] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
+
+  const isOutOfDeliveryRange = Boolean(
+    selectedAddressId && deliveryCheck && deliveryCheck.hasAddress && !deliveryCheck.isDeliverable
+  );
+
+  const handleClearCartForNewCity = async () => {
+    setClearingCart(true);
+    try {
+      await clearCart();
+      navigate('/');
+    } finally {
+      setClearingCart(false);
+    }
+  };
 
   const handleRefreshAddresses = async (preferredSelectedId?: string) => {
     const list = await refreshAddresses();
@@ -62,6 +77,12 @@ export const CheckoutPage: React.FC = () => {
     setError('');
     if (!selectedAddressId) {
       setError('Please select or add a delivery address.');
+      return;
+    }
+    if (isOutOfDeliveryRange && deliveryCheck) {
+      setError(
+        `${restaurantName || 'This restaurant'} cannot deliver to your selected address (${deliveryCheck.distanceKm} km away; max radius ${deliveryCheck.deliveryRadiusKm} km). Clear your cart to order from restaurants in this city.`
+      );
       return;
     }
 
@@ -167,6 +188,36 @@ export const CheckoutPage: React.FC = () => {
         </div>
       )}
 
+      {isOutOfDeliveryRange && deliveryCheck && (
+        <div className="bg-amber-50 border border-amber-300 text-amber-950 px-5 py-4 rounded-2xl space-y-3 shadow-sm">
+          <div className="flex items-start space-x-2.5">
+            <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div className="text-xs space-y-1">
+              <p className="font-extrabold text-sm">
+                This restaurant cannot deliver to your selected address
+              </p>
+              <p className="font-medium text-amber-900">
+                <strong>{restaurantName || 'Your cart restaurant'}</strong>
+                {deliveryCheck.restaurantCity ? ` (${deliveryCheck.restaurantCity})` : ''} only delivers within{' '}
+                <strong>{deliveryCheck.deliveryRadiusKm} km</strong>, but this address
+                {deliveryCheck.addressCity ? ` (${deliveryCheck.addressCity})` : ''} is{' '}
+                <strong>{deliveryCheck.distanceKm} km</strong> away.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={clearingCart}
+              onClick={handleClearCartForNewCity}
+              className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-sm transition disabled:opacity-50"
+            >
+              {clearingCart ? 'Clearing cart...' : 'Clear Cart & Browse Restaurants Here'}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left 2 Cols: Delivery Address & Payment Method */}
         <div className="lg:col-span-2 space-y-6">
@@ -268,7 +319,7 @@ export const CheckoutPage: React.FC = () => {
             </div>
 
             <button
-              disabled={loading || !selectedAddressId}
+              disabled={loading || !selectedAddressId || isOutOfDeliveryRange}
               onClick={handlePlaceOrder}
               className="w-full bg-orange-500 hover:bg-orange-600 text-white font-extrabold text-sm py-4 rounded-xl shadow-lg shadow-orange-500/30 flex items-center justify-center space-x-2 transition disabled:opacity-50 disabled:cursor-not-allowed"
             >

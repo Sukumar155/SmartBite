@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { DbClient, query, transaction } from '../../db/index.js';
 import { calculateDistanceKm, calculateEtaMinutes } from '../../services/locationService.js';
+import { areSameIndianCity } from '../../data/indianLocations.js';
 import { validateOrderTransition } from '../../utils/stateMachine.js';
 import { sendNotification } from '../../services/notificationService.js';
 import { logAuditEvent } from '../../services/auditService.js';
@@ -93,6 +94,7 @@ export async function discoverRestaurants(req: Request, res: Response, next: Nex
     const {
       lat,
       lng,
+      city,
       search,
       cuisine,
       tag,
@@ -103,6 +105,7 @@ export async function discoverRestaurants(req: Request, res: Response, next: Nex
 
     const userLat = lat ? parseFloat(lat as string) : 12.9784; // Default to Bangalore Indiranagar if omitted
     const userLng = lng ? parseFloat(lng as string) : 77.6408;
+    const targetCity = typeof city === 'string' ? city.trim() : '';
 
     // Rule 3: Enforce orderability in query layer: is_approved = true AND deleted_at IS NULL
     const result = await query(
@@ -122,20 +125,30 @@ export async function discoverRestaurants(req: Request, res: Response, next: Nex
        ORDER BY r.avg_rating DESC`
     );
 
-    let restaurants = result.rows.map((r) => {
-      const distanceKm = calculateDistanceKm(r.latitude, r.longitude, userLat, userLng);
-      const isWithinRadius = distanceKm <= r.delivery_radius_km;
-      const isCurrentlyOrderable = r.is_approved && r.is_online && r.is_open && !r.deleted_at && isWithinRadius;
-      const etaMinutes = calculateEtaMinutes(distanceKm, 20);
+    let restaurants = result.rows
+      .map((r) => {
+        const distanceKm = calculateDistanceKm(r.latitude, r.longitude, userLat, userLng);
+        const isWithinRadius = distanceKm <= r.delivery_radius_km;
+        const isCurrentlyOrderable = r.is_approved && r.is_online && r.is_open && !r.deleted_at && isWithinRadius;
+        const etaMinutes = calculateEtaMinutes(distanceKm, 20);
 
-      return {
-        ...r,
-        distanceKm,
-        isWithinRadius,
-        isCurrentlyOrderable,
-        etaMinutes,
-      };
-    });
+        return {
+          ...r,
+          distanceKm,
+          isWithinRadius,
+          isCurrentlyOrderable,
+          etaMinutes,
+        };
+      })
+      .filter((r) => {
+        if (!r.isWithinRadius || !r.is_online || !r.is_open) {
+          return false;
+        }
+        if (targetCity) {
+          return areSameIndianCity(r.city, targetCity);
+        }
+        return true;
+      });
 
     // Search filtering
     if (search) {
@@ -265,16 +278,16 @@ export async function getRestaurantDetail(req: Request, res: Response, next: Nex
 export async function getOperatorRestaurant(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await query(
-      `SELECT * FROM restaurants WHERE owner_id = $1`,
+      `SELECT * FROM restaurants WHERE owner_id = $1 ORDER BY created_at ASC`,
       [req.user!.id]
     );
 
     if (result.rows.length === 0) {
-      res.json({ success: true, hasRestaurant: false, restaurant: null });
+      res.json({ success: true, hasRestaurant: false, restaurant: null, restaurants: [] });
       return;
     }
 
-    res.json({ success: true, hasRestaurant: true, restaurant: result.rows[0] });
+    res.json({ success: true, hasRestaurant: true, restaurant: result.rows[0], restaurants: result.rows });
   } catch (err) {
     next(err);
   }
@@ -498,17 +511,18 @@ export async function updateFoodItem(req: Request, res: Response, next: NextFunc
 export async function deleteFoodItem(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
-    const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    const restRes = await query<{ id: string }>('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
     if (restRes.rows.length === 0) {
       res.status(404).json({ success: false, message: 'Restaurant not found' });
       return;
     }
+    const ownedIds = restRes.rows.map((r) => r.id);
 
     await query(
       `UPDATE food_items
        SET deleted_at = NOW(), is_available = false, updated_at = NOW()
-       WHERE id = $1 AND restaurant_id = $2 AND deleted_at IS NULL`,
-      [id, restRes.rows[0].id]
+       WHERE id = $1 AND restaurant_id = ANY($2::text[]) AND deleted_at IS NULL`,
+      [id, ownedIds]
     );
 
     res.json({ success: true, message: 'Food item removed' });
@@ -521,26 +535,28 @@ export async function deleteFoodItem(req: Request, res: Response, next: NextFunc
 
 export async function getRestaurantOrders(req: Request, res: Response, next: NextFunction) {
   try {
-    const restRes = await query('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    const restRes = await query<{ id: string }>('SELECT id FROM restaurants WHERE owner_id = $1', [req.user!.id]);
     if (restRes.rows.length === 0) {
       res.status(404).json({ success: false, message: 'Restaurant not found' });
       return;
     }
 
-    const restId = restRes.rows[0].id;
+    const ownedIds = restRes.rows.map((r) => r.id);
 
     const ordersRes = await query(
       `SELECT o.*,
+              r.name as restaurant_name,
               u.name as customer_name, u.phone as customer_phone,
               dp.name as delivery_partner_name, dp.phone as delivery_partner_phone,
               (SELECT json_agg(oi.*) FROM order_items oi WHERE oi.order_id = o.id) as items
        FROM orders o
+       JOIN restaurants r ON r.id = o.restaurant_id
        JOIN users u ON u.id = o.customer_id
        LEFT JOIN users dp ON dp.id = o.delivery_partner_id
-       WHERE o.restaurant_id = $1
+       WHERE o.restaurant_id = ANY($1::text[])
          AND (o.payment_method = 'COD' OR o.payment_status IN ('PAID', 'REFUND_INITIATED', 'REFUNDED'))
        ORDER BY o.created_at DESC`,
-      [restId]
+      [ownedIds]
     );
 
     res.json({ success: true, orders: ordersRes.rows });
@@ -554,19 +570,22 @@ export async function updateOrderStatusByRestaurant(req: Request, res: Response,
     const { id } = req.params;
     const { status, reason } = restaurantOrderStatusSchema.parse(req.body);
 
-    const restRes = await query('SELECT id, name FROM restaurants WHERE owner_id = $1', [req.user!.id]);
+    const restRes = await query<{ id: string; name: string }>('SELECT id, name FROM restaurants WHERE owner_id = $1', [
+      req.user!.id,
+    ]);
     if (restRes.rows.length === 0) {
       res.status(404).json({ success: false, message: 'Restaurant not found' });
       return;
     }
 
-    const rest = restRes.rows[0];
+    const ownedById = new Map(restRes.rows.map((r) => [r.id, r]));
+    const ownedIds = restRes.rows.map((r) => r.id);
 
-    const order = await transaction(async (client) => {
-      const orderRes = await client.query('SELECT * FROM orders WHERE id = $1 AND restaurant_id = $2 FOR UPDATE', [
-        id,
-        rest.id,
-      ]);
+    await transaction(async (client) => {
+      const orderRes = await client.query(
+        'SELECT * FROM orders WHERE id = $1 AND restaurant_id = ANY($2::text[]) FOR UPDATE',
+        [id, ownedIds]
+      );
 
       if (orderRes.rows.length === 0) {
         const err: any = new Error('Order not found');
@@ -617,16 +636,15 @@ export async function updateOrderStatusByRestaurant(req: Request, res: Response,
         );
       }
 
-      return currentOrder;
-    });
+      const restName = ownedById.get(currentOrder.restaurant_id)?.name || restRes.rows[0].name;
 
-    // Notify customer
-    await sendNotification({
-      userId: order.customer_id,
-      title: `Order Update: ${status.replace(/_/g, ' ')}`,
-      body: `${rest.name} has marked your order ${order.order_number} as ${status.replace(/_/g, ' ')}.`,
-      type: 'ORDER_UPDATE',
-      data: { orderId: id, status },
+      await sendNotification({
+        userId: currentOrder.customer_id,
+        title: `Order Update: ${status.replace(/_/g, ' ')}`,
+        body: `${restName} has marked your order ${currentOrder.order_number} as ${status.replace(/_/g, ' ')}.`,
+        type: 'ORDER_UPDATE',
+        data: { orderId: id, status },
+      });
     });
 
     res.json({
@@ -649,7 +667,7 @@ export async function getRestaurantDashboardSummary(req: Request, res: Response,
       return;
     }
 
-    const restId = restRes.rows[0].id;
+    const ownedIds = restRes.rows.map((r) => r.id);
 
     // Metrics calculation: Gross revenue, Completed Orders, Active Orders, Avg Order Value
     const metricsRes = await query(
@@ -660,8 +678,8 @@ export async function getRestaurantDashboardSummary(req: Request, res: Response,
         COALESCE(SUM(CASE WHEN status = 'DELIVERED' THEN item_total ELSE 0 END), 0) as gross_revenue,
         COALESCE(AVG(CASE WHEN status = 'DELIVERED' THEN item_total ELSE NULL END), 0) as avg_order_value
        FROM orders
-       WHERE restaurant_id = $1`,
-      [restId]
+       WHERE restaurant_id = ANY($1::text[])`,
+      [ownedIds]
     );
 
     res.json({

@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { UserAddress } from '../types';
 import { api } from '../api/client';
+import {
+  INDIAN_LOCATIONS,
+  findIndianStateEntry,
+  resolveIndianLocationCoordinates,
+} from '../data/indianLocations';
 import {
   MapPin,
   Plus,
@@ -9,7 +14,8 @@ import {
   Trash2,
   Star,
   AlertCircle,
-  LocateFixed,
+  ChevronDown,
+  Search,
 } from 'lucide-react';
 
 interface AddressManagerProps {
@@ -29,8 +35,6 @@ interface AddressFormState {
   city: string;
   state: string;
   postalCode: string;
-  latitudeInput: string;
-  longitudeInput: string;
   isDefault: boolean;
 }
 
@@ -42,9 +46,116 @@ const DEFAULT_FORM_STATE: AddressFormState = {
   city: '',
   state: '',
   postalCode: '',
-  latitudeInput: '',
-  longitudeInput: '',
   isDefault: true,
+};
+
+interface SearchableOption {
+  value: string;
+  aliases?: string[];
+}
+
+interface SearchableDropdownProps {
+  label: string;
+  placeholder: string;
+  value: string;
+  options: SearchableOption[];
+  disabled?: boolean;
+  onChange: (nextValue: string) => void;
+  testId?: string;
+}
+
+const SearchableDropdown: React.FC<SearchableDropdownProps> = ({
+  label,
+  placeholder,
+  value,
+  options,
+  disabled = false,
+  onChange,
+  testId,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [queryText, setQueryText] = useState(value);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setQueryText(value);
+  }, [value]);
+
+  useEffect(() => {
+    const handleClickOutside = (ev: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const filtered = useMemo(() => {
+    const q = queryText.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(
+      (opt) =>
+        opt.value.toLowerCase().includes(q) ||
+        (opt.aliases && opt.aliases.some((alias) => alias.toLowerCase().includes(q)))
+    );
+  }, [options, queryText]);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <label className="text-[11px] font-bold text-gray-600 uppercase block mb-1">{label}</label>
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-2.5 pointer-events-none" />
+        <input
+          type="text"
+          required
+          disabled={disabled}
+          data-testid={testId}
+          placeholder={placeholder}
+          value={queryText}
+          onFocus={() => {
+            if (!disabled) setOpen(true);
+          }}
+          onChange={(e) => {
+            const next = e.target.value;
+            setQueryText(next);
+            onChange(next);
+            setOpen(true);
+          }}
+          className="w-full bg-gray-50 border border-gray-200 rounded-xl pl-8 pr-8 py-2 text-xs font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:opacity-50"
+        />
+        <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-2.5 top-2.5 pointer-events-none" />
+      </div>
+
+      {open && !disabled && (
+        <div className="absolute z-50 mt-1 w-full max-h-48 overflow-y-auto bg-white border border-gray-200 rounded-xl shadow-lg divide-y divide-gray-50">
+          {filtered.length === 0 ? (
+            <div className="px-3 py-2 text-xs text-gray-400 font-medium">No matching options</div>
+          ) : (
+            filtered.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setQueryText(opt.value);
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+                className={`w-full text-left px-3 py-2 text-xs font-medium hover:bg-orange-50 hover:text-orange-700 transition ${
+                  value.toLowerCase() === opt.value.toLowerCase()
+                    ? 'bg-orange-50 text-orange-700 font-bold'
+                    : 'text-gray-800'
+                }`}
+              >
+                {opt.value}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
 };
 
 export const AddressManager: React.FC<AddressManagerProps> = ({
@@ -59,10 +170,31 @@ export const AddressManager: React.FC<AddressManagerProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<AddressFormState>(DEFAULT_FORM_STATE);
   const [submitting, setSubmitting] = useState<boolean>(false);
-  const [locating, setLocating] = useState<boolean>(false);
   const [busyAddressId, setBusyAddressId] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string>('');
   const [actionError, setActionError] = useState<string>('');
+
+  const stateOptions = useMemo<SearchableOption[]>(
+    () =>
+      INDIAN_LOCATIONS.map((entry) => ({
+        value: entry.state,
+        aliases: entry.aliases,
+      })),
+    []
+  );
+
+  const selectedStateEntry = useMemo(
+    () => findIndianStateEntry(formState.state),
+    [formState.state]
+  );
+
+  const cityOptions = useMemo<SearchableOption[]>(() => {
+    if (!selectedStateEntry) return [];
+    return selectedStateEntry.cities.map((c) => ({
+      value: c.name,
+      aliases: c.aliases,
+    }));
+  }, [selectedStateEntry]);
 
   const openCreateModal = () => {
     setEditingId(null);
@@ -77,69 +209,58 @@ export const AddressManager: React.FC<AddressManagerProps> = ({
   const openEditModal = (addr: UserAddress) => {
     setEditingId(addr.id);
     setModalError('');
+    const matchedState = findIndianStateEntry(addr.state || '');
     setFormState({
       label: addr.label || 'Home',
       addressLine1: addr.address_line1 || '',
       addressLine2: addr.address_line2 || '',
       landmark: addr.landmark || addr.locality || '',
       city: addr.city || '',
-      state: addr.state || '',
+      state: matchedState ? matchedState.state : addr.state || '',
       postalCode: addr.postal_code || '',
-      latitudeInput:
-        addr.latitude !== null && addr.latitude !== undefined ? String(addr.latitude) : '',
-      longitudeInput:
-        addr.longitude !== null && addr.longitude !== undefined ? String(addr.longitude) : '',
       isDefault: Boolean(addr.is_default),
     });
     setShowModal(true);
   };
 
-  const handleUseCurrentLocation = () => {
-    setModalError('');
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setModalError('Browser geolocation is unavailable. Please enter latitude and longitude manually.');
-      return;
-    }
-
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setFormState((prev) => ({
-          ...prev,
-          latitudeInput: position.coords.latitude.toFixed(6),
-          longitudeInput: position.coords.longitude.toFixed(6),
-        }));
-        setLocating(false);
-      },
-      (geoErr) => {
-        setModalError(
-          geoErr.message || 'Unable to read current location. Please enter coordinates manually.'
+  const handleStateChange = (nextState: string) => {
+    const nextEntry = findIndianStateEntry(nextState);
+    setFormState((prev) => {
+      const cityStillValid =
+        nextEntry &&
+        nextEntry.cities.some(
+          (c) =>
+            c.name.toLowerCase() === prev.city.trim().toLowerCase() ||
+            c.aliases?.some((a) => a.toLowerCase() === prev.city.trim().toLowerCase())
         );
-        setLocating(false);
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+
+      return {
+        ...prev,
+        state: nextEntry ? nextEntry.state : nextState,
+        city: nextEntry && prev.state && prev.state !== nextEntry.state && !cityStillValid ? '' : prev.city,
+      };
+    });
   };
 
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     setModalError('');
 
-    const parsedLat = Number(formState.latitudeInput.trim());
-    const parsedLng = Number(formState.longitudeInput.trim());
-    if (
-      !formState.latitudeInput.trim() ||
-      !formState.longitudeInput.trim() ||
-      !Number.isFinite(parsedLat) ||
-      !Number.isFinite(parsedLng) ||
-      parsedLat < -90 ||
-      parsedLat > 90 ||
-      parsedLng < -180 ||
-      parsedLng > 180
-    ) {
-      setModalError(
-        'Please provide valid coordinates (latitude between -90 and 90, longitude between -180 and 180) or click Use Current Location.'
-      );
+    const matchedState = findIndianStateEntry(formState.state);
+    if (!matchedState) {
+      setModalError('Please choose an Indian state or union territory from the dropdown.');
+      return;
+    }
+
+    const cityTrimmed = formState.city.trim();
+    if (cityTrimmed.length < 2) {
+      setModalError('Please select your city or town from the dropdown.');
+      return;
+    }
+
+    const resolvedCoords = resolveIndianLocationCoordinates(matchedState.state, cityTrimmed);
+    if (!resolvedCoords) {
+      setModalError('Could not match coordinates for this state and city. Please pick a listed city/town.');
       return;
     }
 
@@ -151,11 +272,11 @@ export const AddressManager: React.FC<AddressManagerProps> = ({
       addressLine2: formState.addressLine2.trim() || undefined,
       landmark: formState.landmark.trim() || undefined,
       locality: formState.landmark.trim() || formState.addressLine2.trim() || undefined,
-      city: formState.city.trim(),
-      state: formState.state.trim(),
+      city: resolvedCoords.canonicalCity,
+      state: resolvedCoords.canonicalState,
       postalCode: formState.postalCode.trim(),
-      latitude: parsedLat,
-      longitude: parsedLng,
+      latitude: resolvedCoords.latitude,
+      longitude: resolvedCoords.longitude,
       isDefault: formState.isDefault,
     };
 
@@ -366,11 +487,12 @@ export const AddressManager: React.FC<AddressManagerProps> = ({
               </div>
 
               <div>
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Flat / House / Building</label>
+                <label className="text-[11px] font-bold text-gray-600 uppercase">Flat / House / Street</label>
                 <input
                   type="text"
                   required
                   minLength={3}
+                  placeholder="e.g. Flat 12, MGR Salai"
                   value={formState.addressLine1}
                   onChange={(e) => setFormState({ ...formState, addressLine1: e.target.value })}
                   className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium focus:ring-2 focus:ring-orange-500"
@@ -378,40 +500,35 @@ export const AddressManager: React.FC<AddressManagerProps> = ({
               </div>
 
               <div>
-                <label className="text-[11px] font-bold text-gray-600 uppercase">Street / Locality / Landmark</label>
+                <label className="text-[11px] font-bold text-gray-600 uppercase">Area / Locality / Landmark</label>
                 <input
                   type="text"
+                  placeholder="e.g. Sipcot Phase 1, Bagalur Road"
                   value={formState.landmark}
                   onChange={(e) => setFormState({ ...formState, landmark: e.target.value })}
                   className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium focus:ring-2 focus:ring-orange-500"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[11px] font-bold text-gray-600 uppercase">City</label>
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    placeholder="e.g. Bengaluru"
-                    value={formState.city}
-                    onChange={(e) => setFormState({ ...formState, city: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-gray-600 uppercase">State</label>
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    placeholder="e.g. Karnataka"
-                    value={formState.state}
-                    onChange={(e) => setFormState({ ...formState, state: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SearchableDropdown
+                  label="State / Union Territory"
+                  placeholder="Type to search state..."
+                  value={formState.state}
+                  options={stateOptions}
+                  onChange={handleStateChange}
+                  testId="address-state-input"
+                />
+
+                <SearchableDropdown
+                  label="City / District / Town"
+                  placeholder={selectedStateEntry ? 'Type to search city...' : 'Select a state first'}
+                  value={formState.city}
+                  options={cityOptions}
+                  disabled={!selectedStateEntry}
+                  onChange={(nextCity) => setFormState((prev) => ({ ...prev, city: nextCity }))}
+                  testId="address-city-input"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-2 items-center">
@@ -421,7 +538,7 @@ export const AddressManager: React.FC<AddressManagerProps> = ({
                     type="text"
                     required
                     minLength={4}
-                    placeholder="e.g. 560038"
+                    placeholder="e.g. 635109"
                     value={formState.postalCode}
                     onChange={(e) => setFormState({ ...formState, postalCode: e.target.value })}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium"
@@ -436,46 +553,6 @@ export const AddressManager: React.FC<AddressManagerProps> = ({
                   />
                   <span>Set as default</span>
                 </label>
-              </div>
-
-              {/* Explicit Coordinates (never silently defaulted to fixed Indiranagar coordinates) */}
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-bold text-gray-600 uppercase">Location Coordinates</label>
-                  <button
-                    type="button"
-                    disabled={locating}
-                    onClick={handleUseCurrentLocation}
-                    className="text-[11px] font-bold text-orange-600 hover:text-orange-700 flex items-center space-x-1 disabled:opacity-50"
-                  >
-                    <LocateFixed className="w-3 h-3" />
-                    <span>{locating ? 'Locating...' : 'Use Current Location'}</span>
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    step="any"
-                    min={-90}
-                    max={90}
-                    required
-                    placeholder="Latitude (e.g. 12.9784)"
-                    value={formState.latitudeInput}
-                    onChange={(e) => setFormState({ ...formState, latitudeInput: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium"
-                  />
-                  <input
-                    type="number"
-                    step="any"
-                    min={-180}
-                    max={180}
-                    required
-                    placeholder="Longitude (e.g. 77.6408)"
-                    value={formState.longitudeInput}
-                    onChange={(e) => setFormState({ ...formState, longitudeInput: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium"
-                  />
-                </div>
               </div>
 
               <div className="flex gap-2 pt-2">

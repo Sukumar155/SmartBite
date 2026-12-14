@@ -4,11 +4,21 @@ import { api, ApiError } from '../api/client';
 import { useAuth } from './AuthContext';
 import { useAddresses, hasValidAddressCoordinates } from './AddressContext';
 
+export interface CartDeliveryCheck {
+  hasAddress: boolean;
+  isDeliverable: boolean;
+  distanceKm: number;
+  deliveryRadiusKm: number;
+  restaurantCity: string | null;
+  addressCity: string | null;
+}
+
 interface CartContextType {
   items: CartItem[];
   restaurantId: string | null;
   restaurantName: string | null;
   totals: CartTotals;
+  deliveryCheck: CartDeliveryCheck | null;
   itemCount: number;
   isLoading: boolean;
   couponCode: string;
@@ -44,6 +54,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [restaurantId, setRestaurantId] = useState<string | null>(null);
   const [restaurantName, setRestaurantName] = useState<string | null>(null);
   const [totals, setTotals] = useState<CartTotals>(defaultTotals);
+  const [deliveryCheck, setDeliveryCheck] = useState<CartDeliveryCheck | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [couponCode, setCouponCode] = useState<string>('');
   const [pendingConflict, setPendingConflict] = useState<{
@@ -77,11 +88,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setRestaurantName(res.cart.restaurantName);
         setItems(res.items || []);
         setTotals(res.totals || defaultTotals);
+        setDeliveryCheck(res.deliveryCheck || null);
       } else {
         setItems([]);
         setRestaurantId(null);
         setRestaurantName(null);
         setTotals(defaultTotals);
+        setDeliveryCheck(null);
       }
     } catch (err) {
       console.error('Failed to load cart:', err);
@@ -177,6 +190,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         restaurantId,
         restaurantName,
         totals,
+        deliveryCheck,
         itemCount,
         isLoading,
         couponCode,
