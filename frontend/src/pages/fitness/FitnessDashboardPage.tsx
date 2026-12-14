@@ -28,12 +28,14 @@ import { WorkoutCard } from '../../components/fitness/WorkoutCard';
 import { FitnessGoal } from '../../components/fitness/FitnessGoal';
 import { FitnessNotification } from '../../components/fitness/FitnessNotification';
 import { ActivityModal } from '../../components/fitness/ActivityModal';
+import { SensorStepCounter } from '../../components/fitness/SensorStepCounter';
 
 export const FitnessDashboardPage: React.FC = () => {
   const navigate = useNavigate();
 
   const [profile, setProfile] = useState<FitnessProfile | null>(null);
   const [todayActivity, setTodayActivity] = useState<DailyActivity | null>(null);
+  const [savedSensorSteps, setSavedSensorSteps] = useState<number | null>(null);
   const [briefing, setBriefing] = useState<DailyRecommendationBriefing | null>(null);
   const [notifications, setNotifications] = useState<FitnessNotificationItem[]>([]);
   const [targetHistory, setTargetHistory] = useState<any[]>([]);
@@ -71,13 +73,15 @@ export const FitnessDashboardPage: React.FC = () => {
         throw err;
       }
 
-      // 2. Fetch Today's Activity
+      // 2. Fetch Today's Activity (merged without double-counting)
       const actRes = await api.get<{
         success: boolean;
         hasData: boolean;
         activity: DailyActivity | null;
+        sensorSteps?: number | null;
       }>(`/fitness/activity?date=${todayStr}`);
       setTodayActivity(actRes.activity);
+      setSavedSensorSteps(actRes.sensorSteps ?? null);
 
       // 3. Fetch Daily Briefing
       const recRes = await api.get<{
@@ -283,6 +287,14 @@ export const FitnessDashboardPage: React.FC = () => {
           targetWaterIntake={profile?.waterIntake || 2.5}
           isProvisional={briefing?.stepGoal?.provisional}
           onLogSteps={() => setIsActivityModalOpen(true)}
+        />
+
+        {/* Phone Motion Sensor Step Counter (counts only while page open, no double counting) */}
+        <SensorStepCounter
+          todayStr={todayStr}
+          initialSavedSensorSteps={savedSensorSteps}
+          onSaved={loadDashboardData}
+          onOpenManualEntry={() => setIsActivityModalOpen(true)}
         />
 
         {/* Daily Metric Cards Grid (Distinct missing, manual, confirmed zero) */}

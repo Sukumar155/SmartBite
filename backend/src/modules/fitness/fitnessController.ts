@@ -27,6 +27,7 @@ import {
   normalizeJsonArray,
 } from '../../utils/foodNutrition.js';
 import { buildFriendlyActivityIdeas } from '../../utils/mealActivityHelper.js';
+import { mergeDailyActivityRowsByDate } from '../../utils/dailyActivityAggregator.js';
 
 // =========================================================================
 // 1. Fitness Profile
@@ -380,31 +381,35 @@ export async function getDailyActivity(req: Request, res: Response) {
       date: dateStr,
       hasData: false,
       activity: null,
+      sensorSteps: null,
+      manualSteps: null,
       disclaimer: PERSISTENT_DISCLAIMER,
     });
   }
 
-  const r = result.rows[0];
+  const [merged] = mergeDailyActivityRowsByDate(result.rows);
   res.json({
     success: true,
     date: dateStr,
     hasData: true,
+    sensorSteps: merged.sensor_steps,
+    manualSteps: merged.manual_steps,
     activity: {
-      id: r.id,
-      userId: r.user_id,
-      date: r.date,
-      steps: r.steps,
-      caloriesBurned: r.calories_burned !== null ? Number(r.calories_burned) : null,
-      activeMinutes: r.active_minutes,
-      distance: r.distance !== null ? Number(r.distance) : null,
-      waterIntake: r.water_intake !== null ? Number(r.water_intake) : null,
-      sleepHours: r.sleep_hours !== null ? Number(r.sleep_hours) : null,
-      workoutMinutes: r.workout_minutes,
-      source: r.source,
-      sourceRecordId: r.source_record_id,
-      isReliable: r.is_reliable,
-      notes: r.notes,
-      updatedAt: r.updated_at,
+      id: merged.id,
+      userId: merged.user_id,
+      date: merged.date,
+      steps: merged.steps,
+      caloriesBurned: merged.calories_burned,
+      activeMinutes: merged.active_minutes,
+      distance: merged.distance,
+      waterIntake: merged.water_intake,
+      sleepHours: merged.sleep_hours,
+      workoutMinutes: merged.workout_minutes,
+      source: merged.source,
+      sources: merged.sources,
+      isReliable: merged.is_reliable,
+      notes: merged.notes,
+      updatedAt: merged.updated_at,
     },
     disclaimer: PERSISTENT_DISCLAIMER,
   });
@@ -521,15 +526,16 @@ export async function getActivityRange(req: Request, res: Response) {
     [userId, from, to]
   );
 
-  const activities = result.rows.map((r) => ({
+  const mergedDays = mergeDailyActivityRowsByDate(result.rows);
+  const activities = mergedDays.map((r) => ({
     id: r.id,
     date: r.date,
     steps: r.steps,
-    caloriesBurned: r.calories_burned !== null ? Number(r.calories_burned) : null,
+    caloriesBurned: r.calories_burned,
     activeMinutes: r.active_minutes,
-    distance: r.distance !== null ? Number(r.distance) : null,
-    waterIntake: r.water_intake !== null ? Number(r.water_intake) : null,
-    sleepHours: r.sleep_hours !== null ? Number(r.sleep_hours) : null,
+    distance: r.distance,
+    waterIntake: r.water_intake,
+    sleepHours: r.sleep_hours,
     workoutMinutes: r.workout_minutes,
     source: r.source,
     isReliable: r.is_reliable,
@@ -614,14 +620,14 @@ export async function getStepTargetDetail(req: Request, res: Response) {
     "SELECT * FROM daily_activity WHERE user_id = $1 AND date >= CURRENT_DATE - INTERVAL '14 days' ORDER BY date ASC",
     [userId]
   );
-  const recentActivity: ActivityDay[] = actRes.rows.map((r) => ({
+  const recentActivity: ActivityDay[] = mergeDailyActivityRowsByDate(actRes.rows).map((r) => ({
     date: r.date,
     steps: r.steps,
-    caloriesBurned: r.calories_burned !== null ? Number(r.calories_burned) : null,
+    caloriesBurned: r.calories_burned,
     activeMinutes: r.active_minutes,
-    distance: r.distance !== null ? Number(r.distance) : null,
-    waterIntake: r.water_intake !== null ? Number(r.water_intake) : null,
-    sleepHours: r.sleep_hours !== null ? Number(r.sleep_hours) : null,
+    distance: r.distance,
+    waterIntake: r.water_intake,
+    sleepHours: r.sleep_hours,
     workoutMinutes: r.workout_minutes,
     isReliable: r.is_reliable,
   }));
@@ -678,7 +684,7 @@ export async function getWeeklyReport(req: Request, res: Response) {
     [userId, weekDateStr]
   );
 
-  const days = actRes.rows;
+  const days = mergeDailyActivityRowsByDate(actRes.rows);
   const recordedStepsDays = days.filter((d: any) => d.steps !== null && d.steps !== undefined);
   const totalSteps = recordedStepsDays.reduce((acc: number, d: any) => acc + (d.steps || 0), 0);
   const avgSteps = recordedStepsDays.length > 0 ? Math.round(totalSteps / recordedStepsDays.length) : null;
@@ -704,8 +710,8 @@ export async function getWeeklyReport(req: Request, res: Response) {
 
   if (recordedStepsDays.length > 0) {
     const sorted = [...recordedStepsDays].sort((a: any, b: any) => (b.steps || 0) - (a.steps || 0));
-    mostActiveDay = { date: sorted[0].date, steps: sorted[0].steps };
-    leastActiveDay = { date: sorted[sorted.length - 1].date, steps: sorted[sorted.length - 1].steps };
+    mostActiveDay = { date: sorted[0].date, steps: sorted[0].steps ?? 0 };
+    leastActiveDay = { date: sorted[sorted.length - 1].date, steps: sorted[sorted.length - 1].steps ?? 0 };
   }
 
   // Step goal
@@ -781,7 +787,7 @@ export async function getMonthlyReport(req: Request, res: Response) {
     [userId, monthStr]
   );
 
-  const rows = actRes.rows;
+  const rows = mergeDailyActivityRowsByDate(actRes.rows);
   const stepTrends = rows.map((r: any) => ({
     date: r.date,
     steps: r.steps, // may be null to indicate missing

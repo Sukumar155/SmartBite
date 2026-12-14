@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/index.js';
+import { mergeDailyActivityRowsByDate } from '../utils/dailyActivityAggregator.js';
 import { createNotificationIfEligible, getLocalDateAndMinutes } from './fitnessNotificationService.js';
 import {
   ActivityDay,
@@ -71,14 +72,14 @@ export async function generateAndPersistDailyBriefingForUser(
      ORDER BY date ASC`,
     [userId, dateStr]
   );
-  const recentActivity: ActivityDay[] = actRes.rows.map((r) => ({
-    date: toDateStr(r.date),
+  const recentActivity: ActivityDay[] = mergeDailyActivityRowsByDate(actRes.rows).map((r) => ({
+    date: r.date,
     steps: r.steps,
-    caloriesBurned: r.calories_burned !== null ? Number(r.calories_burned) : null,
+    caloriesBurned: r.calories_burned,
     activeMinutes: r.active_minutes,
-    distance: r.distance !== null ? Number(r.distance) : null,
-    waterIntake: r.water_intake !== null ? Number(r.water_intake) : null,
-    sleepHours: r.sleep_hours !== null ? Number(r.sleep_hours) : null,
+    distance: r.distance,
+    waterIntake: r.water_intake,
+    sleepHours: r.sleep_hours,
     workoutMinutes: r.workout_minutes,
     isReliable: r.is_reliable,
   }));
