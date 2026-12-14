@@ -541,6 +541,12 @@ CREATE TABLE IF NOT EXISTS fitness_profiles (
   limitations_text TEXT,
   onboarding_completed BOOLEAN DEFAULT true,
   fitness_food_suggestions_enabled BOOLEAN DEFAULT true,
+  health_limitations JSONB NOT NULL DEFAULT '[]'::jsonb,
+  liked_foods JSONB NOT NULL DEFAULT '[]'::jsonb,
+  disliked_foods JSONB NOT NULL DEFAULT '[]'::jsonb,
+  allergies JSONB NOT NULL DEFAULT '[]'::jsonb,
+  preferred_activities JSONB NOT NULL DEFAULT '[]'::jsonb,
+  activity_suggestions_enabled BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

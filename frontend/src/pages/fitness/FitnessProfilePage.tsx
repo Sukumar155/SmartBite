@@ -13,6 +13,15 @@ import {
 import { api } from '../../api/client';
 import { FitnessProfile } from '../../types/fitness';
 import { FitnessDisclaimer } from '../../components/fitness/FitnessDisclaimer';
+import { ChipInputGroup } from '../../components/fitness/ChipInputGroup';
+import {
+  COMMON_ALLERGIES,
+  COMMON_DISLIKED_FOODS,
+  COMMON_HEALTH_LIMITATIONS,
+  COMMON_LIKED_FOODS,
+  COMMON_PREFERRED_ACTIVITIES,
+  DIET_TYPE_OPTIONS,
+} from '../../constants/fitnessProfileOptions';
 
 export const FitnessProfilePage: React.FC = () => {
   const [profile, setProfile] = useState<FitnessProfile | null>(null);
@@ -35,13 +44,21 @@ export const FitnessProfilePage: React.FC = () => {
 
   // Editable Profile fields
   const [name, setName] = useState('');
+  const [age, setAge] = useState('28');
   const [height, setHeight] = useState('');
   const [weight, setWeight] = useState('');
   const [fitnessGoal, setFitnessGoal] = useState('');
   const [activityLevelInput, setActivityLevelInput] = useState('');
+  const [dietaryPreference, setDietaryPreference] = useState('NO_PREFERENCE');
   const [waterIntake, setWaterIntake] = useState('');
   const [sleepDuration, setSleepDuration] = useState('');
   const [limitationsText, setLimitationsText] = useState('');
+  const [healthLimitations, setHealthLimitations] = useState<string[]>([]);
+  const [likedFoods, setLikedFoods] = useState<string[]>([]);
+  const [dislikedFoods, setDislikedFoods] = useState<string[]>([]);
+  const [allergies, setAllergies] = useState<string[]>([]);
+  const [preferredActivities, setPreferredActivities] = useState<string[]>([]);
+  const [activitySuggestionsEnabled, setActivitySuggestionsEnabled] = useState(true);
 
   const loadProfileData = async () => {
     setIsLoading(true);
@@ -52,13 +69,21 @@ export const FitnessProfilePage: React.FC = () => {
       const p = profRes.profile;
       setProfile(p);
       setName(p.name);
+      setAge(p.age.toString());
       setHeight(p.height.toString());
       setWeight(p.weight.toString());
       setFitnessGoal(p.fitnessGoal);
       setActivityLevelInput(p.activityLevelInput);
+      setDietaryPreference(p.dietaryPreference || 'NO_PREFERENCE');
       setWaterIntake(p.waterIntake.toString());
       setSleepDuration(p.sleepDuration.toString());
       setLimitationsText(p.limitationsText || '');
+      setHealthLimitations(p.healthLimitations || []);
+      setLikedFoods(p.likedFoods || []);
+      setDislikedFoods(p.dislikedFoods || []);
+      setAllergies(p.allergies || []);
+      setPreferredActivities(p.preferredActivities || []);
+      setActivitySuggestionsEnabled(p.activitySuggestionsEnabled !== false);
 
       const prefRes = await api.get<{ success: boolean; preferences: any }>(
         '/fitness/preferences'
@@ -87,7 +112,7 @@ export const FitnessProfilePage: React.FC = () => {
     try {
       await api.put('/fitness/profile', {
         name,
-        age: profile.age,
+        age: parseInt(age, 10) || profile.age,
         genderOptional: profile.genderOptional,
         height: parseFloat(height),
         weight: parseFloat(weight),
@@ -98,11 +123,17 @@ export const FitnessProfilePage: React.FC = () => {
         workoutType: profile.workoutType,
         workoutFrequency: profile.workoutFrequency,
         preferredWorkoutTime: profile.preferredWorkoutTime,
-        dietaryPreference: profile.dietaryPreference,
+        dietaryPreference,
         sleepDuration: parseFloat(sleepDuration),
         waterIntake: parseFloat(waterIntake),
         limitationsText: limitationsText.trim() || null,
+        healthLimitations,
+        likedFoods,
+        dislikedFoods,
+        allergies,
+        preferredActivities,
         fitnessFoodSuggestionsEnabled: preferences.fitnessFoodSuggestionsEnabled,
+        activitySuggestionsEnabled,
       });
 
       // Save notification preferences
@@ -201,6 +232,32 @@ export const FitnessProfilePage: React.FC = () => {
               </div>
 
               <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Age (Years)</label>
+                <input
+                  type="number"
+                  min="10"
+                  max="120"
+                  value={age}
+                  onChange={(e) => setAge(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-gray-200 text-sm font-semibold focus:outline-hidden focus:ring-2 focus:ring-orange-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Activity Level</label>
+                <select
+                  value={activityLevelInput}
+                  onChange={(e) => setActivityLevelInput(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-gray-200 text-sm font-semibold focus:outline-hidden focus:ring-2 focus:ring-orange-500"
+                >
+                  <option value="SEDENTARY">Sedentary</option>
+                  <option value="LIGHTLY_ACTIVE">Lightly Active</option>
+                  <option value="MODERATELY_ACTIVE">Moderately Active</option>
+                  <option value="HIGHLY_ACTIVE">Highly Active</option>
+                </select>
+              </div>
+
+              <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">Height (cm)</label>
                 <input
                   type="number"
@@ -248,6 +305,34 @@ export const FitnessProfilePage: React.FC = () => {
 
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Diet Type
+                </label>
+                <select
+                  value={dietaryPreference}
+                  onChange={(e) => setDietaryPreference(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-gray-200 text-sm font-semibold focus:outline-hidden focus:ring-2 focus:ring-orange-500"
+                >
+                  {DIET_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <ChipInputGroup
+                  label="Health Limitations / Cautions"
+                  presets={COMMON_HEALTH_LIMITATIONS}
+                  values={healthLimitations}
+                  onChange={setHealthLimitations}
+                  placeholder="Add your own limitation..."
+                  accent="orange"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
                   Self-Disclosed Limitations or Notes
                 </label>
                 <input
@@ -259,6 +344,72 @@ export const FitnessProfilePage: React.FC = () => {
                 />
               </div>
             </div>
+          </div>
+
+          {/* Health Profile: Likes, Dislikes, Allergies & Preferred Activities */}
+          <div className="bg-white/95 rounded-3xl border border-gray-100 shadow-sm p-6 space-y-5">
+            <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider flex items-center gap-2 border-b pb-2">
+              <Utensils className="w-4 h-4 text-orange-500" /> Food Preferences, Allergies & Activities
+            </h3>
+
+            <ChipInputGroup
+              label="Food Allergies"
+              helperText="Matched foods are excluded from recommendations and trigger a warning modal before cart."
+              presets={COMMON_ALLERGIES}
+              values={allergies}
+              onChange={setAllergies}
+              placeholder="Add your own allergy..."
+              accent="red"
+            />
+
+            <ChipInputGroup
+              label="Liked Foods"
+              presets={COMMON_LIKED_FOODS}
+              values={likedFoods}
+              onChange={setLikedFoods}
+              placeholder="Add your own favourite food..."
+              accent="emerald"
+            />
+
+            <ChipInputGroup
+              label="Disliked Foods"
+              presets={COMMON_DISLIKED_FOODS}
+              values={dislikedFoods}
+              onChange={setDislikedFoods}
+              placeholder="Add your own dislike..."
+              accent="orange"
+            />
+
+            <ChipInputGroup
+              label="Preferred Activities"
+              presets={COMMON_PREFERRED_ACTIVITIES}
+              values={preferredActivities}
+              onChange={setPreferredActivities}
+              placeholder="Add your own activity..."
+              accent="indigo"
+            />
+
+            <div className="flex items-center justify-between p-4 bg-indigo-50/50 rounded-2xl border border-indigo-100">
+              <div>
+                <span className="text-sm font-bold text-gray-900 block">
+                  Post-Meal Moderate Activity Ideas
+                </span>
+                <span className="text-xs text-gray-500 block mt-0.5">
+                  Show friendly optional movement ideas after delivered meals (automatically hidden for under-18 or underweight users).
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={activitySuggestionsEnabled}
+                onChange={(e) => setActivitySuggestionsEnabled(e.target.checked)}
+                className="w-5 h-5 text-orange-500 rounded-md focus:ring-orange-500 border-gray-300"
+              />
+            </div>
+
+            <p className="text-[11px] text-gray-500 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-emerald-600" />
+              Your allergies, diet, and health limitations stay private and are never shared with restaurants.
+            </p>
           </div>
 
           {/* Smart Food Suggestions Toggle */}

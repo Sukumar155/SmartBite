@@ -17,6 +17,8 @@ export const activityLevelsList = [
   'HIGHLY_ACTIVE',
 ] as const;
 
+const chipListSchema = z.array(z.string().trim().min(1).max(80)).max(30).optional().default([]);
+
 export const fitnessProfileSchema = z.object({
   name: z.string().min(1, 'Name is required'),
   age: z.number().int().min(10, 'Age must be at least 10').max(120, 'Invalid age'),
@@ -35,6 +37,12 @@ export const fitnessProfileSchema = z.object({
   waterIntake: z.number().min(0).max(20, 'Water intake must be between 0 and 20 liters'),
   limitationsText: z.string().optional().nullable(),
   fitnessFoodSuggestionsEnabled: z.boolean().default(true),
+  healthLimitations: chipListSchema,
+  likedFoods: chipListSchema,
+  dislikedFoods: chipListSchema,
+  allergies: chipListSchema,
+  preferredActivities: chipListSchema,
+  activitySuggestionsEnabled: z.boolean().optional().default(true),
 });
 
 export const dailyActivitySchema = z.object({

@@ -13,6 +13,15 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { FitnessDisclaimer } from '../../components/fitness/FitnessDisclaimer';
+import { ChipInputGroup } from '../../components/fitness/ChipInputGroup';
+import {
+  COMMON_ALLERGIES,
+  COMMON_DISLIKED_FOODS,
+  COMMON_HEALTH_LIMITATIONS,
+  COMMON_LIKED_FOODS,
+  COMMON_PREFERRED_ACTIVITIES,
+  DIET_TYPE_OPTIONS,
+} from '../../constants/fitnessProfileOptions';
 import { FitnessGoal } from '../../types/fitness';
 
 export const FitnessOnboardingPage: React.FC = () => {
@@ -35,7 +44,13 @@ export const FitnessOnboardingPage: React.FC = () => {
   const [sleepDuration, setSleepDuration] = useState<string>('7.5');
   const [waterIntake, setWaterIntake] = useState<string>('2.5');
   const [limitationsText, setLimitationsText] = useState('');
+  const [healthLimitations, setHealthLimitations] = useState<string[]>([]);
+  const [likedFoods, setLikedFoods] = useState<string[]>([]);
+  const [dislikedFoods, setDislikedFoods] = useState<string[]>([]);
+  const [allergies, setAllergies] = useState<string[]>([]);
+  const [preferredActivities, setPreferredActivities] = useState<string[]>(['Brisk walking']);
   const [fitnessFoodSuggestionsEnabled, setFitnessFoodSuggestionsEnabled] = useState(true);
+  const [activitySuggestionsEnabled, setActivitySuggestionsEnabled] = useState(true);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,7 +116,13 @@ export const FitnessOnboardingPage: React.FC = () => {
         sleepDuration: parseFloat(sleepDuration),
         waterIntake: parseFloat(waterIntake),
         limitationsText: limitationsText.trim() || null,
+        healthLimitations,
+        likedFoods,
+        dislikedFoods,
+        allergies,
+        preferredActivities,
         fitnessFoodSuggestionsEnabled,
+        activitySuggestionsEnabled,
       });
 
       navigate('/fitness');
@@ -346,7 +367,36 @@ export const FitnessOnboardingPage: React.FC = () => {
 
               <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
-                  Self-Disclosed Limitations or Restrictions (Optional)
+                  Diet Type
+                </label>
+                <select
+                  value={dietaryPreference}
+                  onChange={(e) => setDietaryPreference(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm font-semibold focus:outline-hidden focus:ring-2 focus:ring-orange-500"
+                >
+                  {DIET_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <ChipInputGroup
+                  label="Health Limitations / Movement Cautions (Optional)"
+                  helperText="Choose common movement or dietary cautions, or add your own."
+                  presets={COMMON_HEALTH_LIMITATIONS}
+                  values={healthLimitations}
+                  onChange={setHealthLimitations}
+                  placeholder="Add your own limitation (e.g. Ankle sprain recovery)..."
+                  accent="orange"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
+                  Additional Limitation Notes (Optional)
                 </label>
                 <input
                   type="text"
@@ -362,7 +412,51 @@ export const FitnessOnboardingPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Section 5: Preferences & Smart Food Suggestions */}
+          {/* Section 5: Food Likes, Dislikes, Allergies & Preferred Activities */}
+          <div className="space-y-5">
+            <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider flex items-center gap-2 border-b pb-2">
+              <Dumbbell className="w-4 h-4 text-orange-500" /> 5. Food Preferences, Allergies & Activities
+            </h3>
+
+            <ChipInputGroup
+              label="Food Allergies & Intolerances"
+              helperText="Items matching any selected allergy are never recommended and trigger a pre-cart alert."
+              presets={COMMON_ALLERGIES}
+              values={allergies}
+              onChange={setAllergies}
+              placeholder="Add your own allergy (e.g. Mustard, Cashews)..."
+              accent="red"
+            />
+
+            <ChipInputGroup
+              label="Foods You Like"
+              presets={COMMON_LIKED_FOODS}
+              values={likedFoods}
+              onChange={setLikedFoods}
+              placeholder="Add your own favourite food..."
+              accent="emerald"
+            />
+
+            <ChipInputGroup
+              label="Foods You Dislike / Prefer Less Often"
+              presets={COMMON_DISLIKED_FOODS}
+              values={dislikedFoods}
+              onChange={setDislikedFoods}
+              placeholder="Add your own dislike..."
+              accent="orange"
+            />
+
+            <ChipInputGroup
+              label="Preferred Movement & Activities"
+              presets={COMMON_PREFERRED_ACTIVITIES}
+              values={preferredActivities}
+              onChange={setPreferredActivities}
+              placeholder="Add your own activity (e.g. Badminton, Dance)..."
+              accent="indigo"
+            />
+          </div>
+
+          {/* Section 6: Preferences & Smart Food Suggestions */}
           <div className="p-4 bg-orange-50/40 rounded-2xl border border-orange-100 space-y-3">
             <div className="flex items-center justify-between">
               <div>
@@ -370,7 +464,7 @@ export const FitnessOnboardingPage: React.FC = () => {
                   Fitness-Based Food Suggestions
                 </span>
                 <span className="text-[11px] text-gray-600 block mt-0.5">
-                  Display "Recommended for Your Fitness Goal" category sections across food ordering.
+                  Display "Recommended for you" categories on restaurants (respecting diet & allergies).
                 </span>
               </div>
               <input
@@ -380,8 +474,26 @@ export const FitnessOnboardingPage: React.FC = () => {
                 className="w-5 h-5 text-orange-500 rounded-md focus:ring-orange-500 border-gray-300"
               />
             </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-orange-100/80">
+              <div>
+                <span className="text-xs font-bold text-gray-900 block">
+                  Post-Meal Moderate Activity Ideas
+                </span>
+                <span className="text-[11px] text-gray-600 block mt-0.5">
+                  Optional friendly activity ideas after meals (adults 18+ healthy BMI only; turn off anytime).
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={activitySuggestionsEnabled}
+                onChange={(e) => setActivitySuggestionsEnabled(e.target.checked)}
+                className="w-5 h-5 text-orange-500 rounded-md focus:ring-orange-500 border-gray-300"
+              />
+            </div>
+
             <span className="text-[10px] text-gray-400 block border-t border-orange-100/80 pt-2">
-              🔒 Privacy Guaranteed: Your private fitness metrics and rationale are never shared with restaurants.
+              🔒 Privacy Guaranteed: Your private health profile and allergies are never shared with restaurants.
             </span>
           </div>
 

@@ -629,6 +629,18 @@ const MIGRATIONS: MigrationStep[] = [
       );
     },
   },
+  {
+    version: '008_fitness_health_profile_fields',
+    name: 'Add structured health limitations, likes, dislikes, allergies, preferred activities, and activity suggestion toggle to fitness_profiles',
+    up: async (client) => {
+      await client.query(`ALTER TABLE fitness_profiles ADD COLUMN IF NOT EXISTS health_limitations JSONB NOT NULL DEFAULT '[]'::jsonb`);
+      await client.query(`ALTER TABLE fitness_profiles ADD COLUMN IF NOT EXISTS liked_foods JSONB NOT NULL DEFAULT '[]'::jsonb`);
+      await client.query(`ALTER TABLE fitness_profiles ADD COLUMN IF NOT EXISTS disliked_foods JSONB NOT NULL DEFAULT '[]'::jsonb`);
+      await client.query(`ALTER TABLE fitness_profiles ADD COLUMN IF NOT EXISTS allergies JSONB NOT NULL DEFAULT '[]'::jsonb`);
+      await client.query(`ALTER TABLE fitness_profiles ADD COLUMN IF NOT EXISTS preferred_activities JSONB NOT NULL DEFAULT '[]'::jsonb`);
+      await client.query(`ALTER TABLE fitness_profiles ADD COLUMN IF NOT EXISTS activity_suggestions_enabled BOOLEAN NOT NULL DEFAULT true`);
+    },
+  },
 ];
 
 export async function runMigrations() {

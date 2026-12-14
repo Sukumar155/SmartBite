@@ -24,6 +24,33 @@ import { generateAndPersistDailyBriefingForUser } from '../../services/fitnessSc
 // =========================================================================
 // 1. Fitness Profile
 // =========================================================================
+function normalizeChipArray(raw: unknown): string[] {
+  let items: unknown[] = [];
+  if (Array.isArray(raw)) {
+    items = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      items = raw.split(',').map((s) => s.trim());
+    }
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(cleaned);
+    }
+  }
+  return result;
+}
+
 export async function getFitnessProfile(req: Request, res: Response) {
   const userId = req.user!.id;
   const result = await query<any>(
@@ -64,6 +91,12 @@ export async function getFitnessProfile(req: Request, res: Response) {
       limitationsText: p.limitations_text,
       onboardingCompleted: p.onboarding_completed,
       fitnessFoodSuggestionsEnabled: p.fitness_food_suggestions_enabled,
+      healthLimitations: normalizeChipArray(p.health_limitations),
+      likedFoods: normalizeChipArray(p.liked_foods),
+      dislikedFoods: normalizeChipArray(p.disliked_foods),
+      allergies: normalizeChipArray(p.allergies),
+      preferredActivities: normalizeChipArray(p.preferred_activities),
+      activitySuggestionsEnabled: p.activity_suggestions_enabled ?? true,
       createdAt: p.created_at,
       updatedAt: p.updated_at,
     },
@@ -84,6 +117,12 @@ export async function saveFitnessProfile(req: Request, res: Response) {
   }
 
   const data = parseResult.data;
+  const healthLimitations = normalizeChipArray(data.healthLimitations);
+  const likedFoods = normalizeChipArray(data.likedFoods);
+  const dislikedFoods = normalizeChipArray(data.dislikedFoods);
+  const allergies = normalizeChipArray(data.allergies);
+  const preferredActivities = normalizeChipArray(data.preferredActivities);
+  const activitySuggestionsEnabled = data.activitySuggestionsEnabled !== false;
 
   const savedProfile = await transaction(async (client) => {
     // Check if exists
@@ -99,8 +138,12 @@ export async function saveFitnessProfile(req: Request, res: Response) {
           gym_status = $9, workout_type = $10, workout_frequency = $11,
           preferred_workout_time = $12, dietary_preference = $13,
           sleep_duration = $14, water_intake = $15, limitations_text = $16,
-          fitness_food_suggestions_enabled = $17, updated_at = NOW()
-        WHERE id = $18`,
+          fitness_food_suggestions_enabled = $17,
+          health_limitations = $18::jsonb, liked_foods = $19::jsonb,
+          disliked_foods = $20::jsonb, allergies = $21::jsonb,
+          preferred_activities = $22::jsonb, activity_suggestions_enabled = $23,
+          updated_at = NOW()
+        WHERE id = $24`,
         [
           data.name,
           data.age,
@@ -119,6 +162,12 @@ export async function saveFitnessProfile(req: Request, res: Response) {
           data.waterIntake,
           data.limitationsText || null,
           data.fitnessFoodSuggestionsEnabled !== false,
+          JSON.stringify(healthLimitations),
+          JSON.stringify(likedFoods),
+          JSON.stringify(dislikedFoods),
+          JSON.stringify(allergies),
+          JSON.stringify(preferredActivities),
+          activitySuggestionsEnabled,
           profileId,
         ]
       );
@@ -130,9 +179,14 @@ export async function saveFitnessProfile(req: Request, res: Response) {
           fitness_goal, activity_level_input, average_daily_steps,
           gym_status, workout_type, workout_frequency, preferred_workout_time,
           dietary_preference, sleep_duration, water_intake, limitations_text,
-          onboarding_completed, fitness_food_suggestions_enabled, created_at, updated_at
+          onboarding_completed, fitness_food_suggestions_enabled,
+          health_limitations, liked_foods, disliked_foods, allergies,
+          preferred_activities, activity_suggestions_enabled,
+          created_at, updated_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, true, $19, NOW(), NOW()
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, true, $19,
+          $20::jsonb, $21::jsonb, $22::jsonb, $23::jsonb, $24::jsonb, $25,
+          NOW(), NOW()
         )`,
         [
           profileId,
@@ -154,6 +208,12 @@ export async function saveFitnessProfile(req: Request, res: Response) {
           data.waterIntake,
           data.limitationsText || null,
           data.fitnessFoodSuggestionsEnabled !== false,
+          JSON.stringify(healthLimitations),
+          JSON.stringify(likedFoods),
+          JSON.stringify(dislikedFoods),
+          JSON.stringify(allergies),
+          JSON.stringify(preferredActivities),
+          activitySuggestionsEnabled,
         ]
       );
 
@@ -179,7 +239,16 @@ export async function saveFitnessProfile(req: Request, res: Response) {
       [goalId, userId, data.fitnessGoal, data.averageDailySteps || 4000]
     );
 
-    return { profileId, ...data };
+    return {
+      profileId,
+      ...data,
+      healthLimitations,
+      likedFoods,
+      dislikedFoods,
+      allergies,
+      preferredActivities,
+      activitySuggestionsEnabled,
+    };
   });
 
   res.status(200).json({

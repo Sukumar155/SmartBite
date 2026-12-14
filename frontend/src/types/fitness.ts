@@ -35,6 +35,12 @@ export interface FitnessProfile {
   limitationsText?: string | null;
   onboardingCompleted: boolean;
   fitnessFoodSuggestionsEnabled: boolean;
+  healthLimitations?: string[];
+  likedFoods?: string[];
+  dislikedFoods?: string[];
+  allergies?: string[];
+  preferredActivities?: string[];
+  activitySuggestionsEnabled?: boolean;
   createdAt: string;
   updatedAt: string;
 }
