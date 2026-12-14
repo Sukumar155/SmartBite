@@ -11,6 +11,7 @@ import {
   UserCheck,
   Bell,
   UtensilsCrossed,
+  Move3d,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -223,6 +224,14 @@ export const FitnessDashboardPage: React.FC = () => {
                 </span>
               )}
             </button>
+
+            {/* 3D Exercise Coach Link */}
+            <Link
+              to="/fitness/coach"
+              className="px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-bold shadow-xs transition flex items-center gap-1.5"
+            >
+              <Move3d className="w-4 h-4" /> 3D Coach
+            </Link>
 
             {/* Reports Link */}
             <Link

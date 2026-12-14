@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AddressProvider } from './context/AddressContext';
@@ -25,6 +25,8 @@ import { FitnessDashboardPage } from './pages/fitness/FitnessDashboardPage';
 import { FitnessOnboardingPage } from './pages/fitness/FitnessOnboardingPage';
 import { FitnessProfilePage } from './pages/fitness/FitnessProfilePage';
 import { FitnessReportsPage } from './pages/fitness/FitnessReportsPage';
+
+const FitnessCoachPage = lazy(() => import('./pages/fitness/FitnessCoachPage'));
 
 // Restaurant Pages
 import { RestaurantDashboard } from './pages/restaurant/RestaurantDashboard';
@@ -131,6 +133,25 @@ export const App: React.FC = () => {
                 element={
                   <ProtectedRoute allowedRoles={['CUSTOMER', 'ADMIN']}>
                     <FitnessReportsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="fitness/coach"
+                element={
+                  <ProtectedRoute allowedRoles={['CUSTOMER', 'ADMIN']}>
+                    <Suspense
+                      fallback={
+                        <div className="min-h-[60vh] flex flex-col items-center justify-center space-y-3">
+                          <div className="w-10 h-10 border-4 border-orange-500 border-t-transparent rounded-full animate-spin" />
+                          <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                            Loading 3D Exercise Coach...
+                          </p>
+                        </div>
+                      }
+                    >
+                      <FitnessCoachPage />
+                    </Suspense>
                   </ProtectedRoute>
                 }
               />
