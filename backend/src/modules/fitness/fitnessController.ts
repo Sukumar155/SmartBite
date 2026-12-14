@@ -20,6 +20,11 @@ import {
   createNotificationIfEligible,
 } from '../../services/fitnessNotificationService.js';
 import { generateAndPersistDailyBriefingForUser } from '../../services/fitnessSchedulerService.js';
+import {
+  evaluateFoodAllergenSafety,
+  matchesDietaryPreference,
+  normalizeJsonArray,
+} from '../../utils/foodNutrition.js';
 
 // =========================================================================
 // 1. Fitness Profile
@@ -806,7 +811,10 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
   const userId = req.user!.id;
 
   const profRes = await query<any>(
-    'SELECT fitness_goal, dietary_preference, fitness_food_suggestions_enabled FROM fitness_profiles WHERE user_id = $1',
+    `SELECT fitness_goal, dietary_preference, fitness_food_suggestions_enabled,
+            allergies, liked_foods, disliked_foods
+     FROM fitness_profiles
+     WHERE user_id = $1`,
     [userId]
   );
 
@@ -821,7 +829,10 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
     });
   }
 
-  const { fitness_goal, dietary_preference } = profRes.rows[0];
+  const profileRow = profRes.rows[0];
+  const { fitness_goal, dietary_preference } = profileRow;
+  const userAllergies = normalizeChipArray(profileRow.allergies);
+  const dislikedFoods = normalizeChipArray(profileRow.disliked_foods);
 
   let recommendedCategories = ['Healthy Bites', 'Balanced Meals'];
   let preferredTags = ['balanced', 'light', 'hydration'];
@@ -844,6 +855,7 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
   // Query eligible food items matching approved, online, open, non-deleted restaurants & menu_tags
   const itemsRes = await query<any>(
     `SELECT fi.id, fi.name, fi.description, fi.price, fi.is_veg, fi.image_url,
+            fi.ingredients, fi.allergens, fi.approx_calories,
             r.id as restaurant_id, r.name as restaurant_name, r.avg_rating,
             COALESCE(
               ARRAY_AGG(DISTINCT mt.name) FILTER (WHERE mt.name IS NOT NULL),
@@ -862,9 +874,23 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
        AND fi.deleted_at IS NULL
      GROUP BY fi.id, r.id
      ORDER BY tag_match_score DESC, r.avg_rating DESC
-     LIMIT 8`,
+     LIMIT 40`,
     [preferredTags]
   );
+
+  const safeFiltered = itemsRes.rows.filter((i: any) => {
+    const ingredients = normalizeJsonArray(i.ingredients) || [];
+    const safety = evaluateFoodAllergenSafety(userAllergies, i.allergens);
+    if (safety.hasAllergyConflict) return false;
+    // Never recommend 'unknown' allergen items as safe when the customer declared allergies
+    if (userAllergies.length > 0 && safety.allergenStatus === 'unknown') return false;
+    if (!matchesDietaryPreference(dietary_preference, Boolean(i.is_veg), ingredients, safety.itemAllergens, i.name)) {
+      return false;
+    }
+    const textBlob = `${i.name} ${ingredients.join(' ')}`.toLowerCase();
+    if (dislikedFoods.some((d) => textBlob.includes(d.toLowerCase()))) return false;
+    return true;
+  }).slice(0, 8);
 
   res.json({
     success: true,
@@ -874,7 +900,7 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
     rationale,
     categories: recommendedCategories,
     recommendedTags: preferredTags,
-    items: itemsRes.rows.map((i: any) => ({
+    items: safeFiltered.map((i: any) => ({
       id: i.id,
       name: i.name,
       description: i.description,
@@ -885,7 +911,161 @@ export async function getFitnessFoodRecommendations(req: Request, res: Response)
       restaurantName: i.restaurant_name,
       rating: Number(i.avg_rating),
       tags: i.tags || [],
+      ingredients: normalizeJsonArray(i.ingredients) || [],
+      allergens: i.allergens === null || i.allergens === undefined ? null : normalizeJsonArray(i.allergens),
+      allergenStatus: i.allergens === null || i.allergens === undefined ? 'unknown' : 'known',
+      approxCalories: i.approx_calories !== null && i.approx_calories !== undefined ? Number(i.approx_calories) : null,
     })),
+    disclaimer: PERSISTENT_DISCLAIMER,
+  });
+}
+
+export async function getRestaurantFoodRecommendations(req: Request, res: Response) {
+  const userId = req.user!.id;
+  const { restaurantId } = req.params;
+
+  const restRes = await query('SELECT id FROM restaurants WHERE id = $1 AND deleted_at IS NULL', [restaurantId]);
+  if (restRes.rows.length === 0) {
+    return res.status(404).json({ success: false, message: 'Restaurant not found' });
+  }
+
+  const profRes = await query<any>(
+    `SELECT fitness_goal, dietary_preference, fitness_food_suggestions_enabled,
+            allergies, liked_foods, disliked_foods
+     FROM fitness_profiles
+     WHERE user_id = $1`,
+    [userId]
+  );
+
+  const profileRow = profRes.rows[0] || null;
+  const hasProfile = Boolean(profileRow);
+  const suggestionsEnabled = profileRow ? profileRow.fitness_food_suggestions_enabled !== false : false;
+  const userAllergies = profileRow ? normalizeChipArray(profileRow.allergies) : [];
+  const likedFoods = profileRow ? normalizeChipArray(profileRow.liked_foods) : [];
+  const dislikedFoods = profileRow ? normalizeChipArray(profileRow.disliked_foods) : [];
+  const fitnessGoal = profileRow?.fitness_goal || 'GENERAL_FITNESS';
+  const dietaryPreference = profileRow?.dietary_preference || null;
+
+  let preferredTags = ['balanced', 'light', 'hydration'];
+  if (fitnessGoal === 'MUSCLE_BUILDING' || fitnessGoal === 'STRENGTH_IMPROVEMENT') {
+    preferredTags = ['protein_rich', 'post_workout'];
+  } else if (fitnessGoal === 'WEIGHT_MANAGEMENT') {
+    preferredTags = ['vegetable_rich', 'portion_conscious', 'light'];
+  } else if (fitnessGoal === 'ENDURANCE') {
+    preferredTags = ['balanced', 'hydration', 'post_workout'];
+  }
+
+  const foodRes = await query<any>(
+    `SELECT fi.id, fi.restaurant_id, fi.category_id, fi.name, fi.description, fi.price,
+            fi.is_veg, fi.is_available, fi.image_url, fi.preparation_time_minutes,
+            fi.ingredients, fi.allergens, fi.approx_calories,
+            COALESCE((
+              SELECT json_agg(mt.name ORDER BY mt.name)
+              FROM food_item_tags fit
+              JOIN menu_tags mt ON mt.id = fit.tag_id
+              WHERE fit.food_item_id = fi.id
+            ), '[]'::json) as tags
+     FROM food_items fi
+     WHERE fi.restaurant_id = $1 AND fi.deleted_at IS NULL
+     ORDER BY fi.is_available DESC, fi.created_at ASC`,
+    [restaurantId]
+  );
+
+  const itemSafetyMap: Record<
+    string,
+    {
+      allergenStatus: 'unknown' | 'known';
+      allergens: string[] | null;
+      matchedAllergens: string[];
+      hasAllergyConflict: boolean;
+      warningMessage: string | null;
+    }
+  > = {};
+
+  const scoredCandidates: Array<{ item: any; score: number; reason: string }> = [];
+
+  for (const row of foodRes.rows) {
+    const ingredients = normalizeJsonArray(row.ingredients) || [];
+    const tags = Array.isArray(row.tags) ? row.tags : [];
+    const safety = evaluateFoodAllergenSafety(userAllergies, row.allergens);
+
+    let warningMessage: string | null = null;
+    if (safety.hasAllergyConflict) {
+      warningMessage = `Contains declared allergen match (${safety.matchedAllergens.join(', ')}). Confirm with the restaurant before adding.`;
+    } else if (safety.allergenStatus === 'unknown' && userAllergies.length > 0) {
+      warningMessage = 'Allergen data for this dish is unknown — please confirm directly with the restaurant.';
+    }
+
+    itemSafetyMap[row.id] = {
+      allergenStatus: safety.allergenStatus,
+      allergens: safety.itemAllergens,
+      matchedAllergens: safety.matchedAllergens,
+      hasAllergyConflict: safety.hasAllergyConflict,
+      warningMessage,
+    };
+
+    if (!row.is_available || !hasProfile || !suggestionsEnabled) continue;
+    // Hard safety exclusions from Recommendations
+    if (safety.hasAllergyConflict) continue;
+    if (safety.allergenStatus === 'unknown' && userAllergies.length > 0) continue;
+    if (!matchesDietaryPreference(dietaryPreference, Boolean(row.is_veg), ingredients, safety.itemAllergens, row.name)) {
+      continue;
+    }
+
+    const searchText = `${row.name} ${row.description || ''} ${ingredients.join(' ')}`.toLowerCase();
+    if (dislikedFoods.some((d) => searchText.includes(d.toLowerCase()))) continue;
+
+    let score = 0;
+    const reasons: string[] = [];
+
+    const matchedTags = tags.filter((t: string) => preferredTags.includes(t));
+    if (matchedTags.length > 0) {
+      score += matchedTags.length * 3;
+      reasons.push(`Fits ${fitnessGoal.toLowerCase().replace(/_/g, ' ')}`);
+    }
+
+    const likedMatches = likedFoods.filter((like) => {
+      const tokens = like.toLowerCase().split(/[\s/&]+/).filter((w) => w.length >= 3);
+      return tokens.some((tok) => searchText.includes(tok));
+    });
+    if (likedMatches.length > 0) {
+      score += likedMatches.length * 4;
+      reasons.push(`Matches liked ${likedMatches[0]}`);
+    }
+
+    if (row.approx_calories !== null && row.approx_calories <= 450 && fitnessGoal === 'WEIGHT_MANAGEMENT') {
+      score += 2;
+      reasons.push('Lighter portion');
+    } else if (score === 0) {
+      score += 1;
+      reasons.push('Compatible with your dietary & allergy profile');
+    }
+
+    scoredCandidates.push({
+      item: {
+        ...row,
+        price: Number(row.price),
+        ingredients,
+        allergens: safety.itemAllergens,
+        allergen_status: safety.allergenStatus,
+        approx_calories: row.approx_calories !== null && row.approx_calories !== undefined ? Number(row.approx_calories) : null,
+        recommendationReason: reasons.join(' · '),
+      },
+      score,
+      reason: reasons.join(' · '),
+    });
+  }
+
+  scoredCandidates.sort((a, b) => b.score - a.score);
+  const recommendedItems = scoredCandidates.slice(0, 4).map((c) => c.item);
+
+  return res.json({
+    success: true,
+    hasProfile,
+    suggestionsEnabled,
+    userAllergies,
+    recommendedItems,
+    itemSafetyMap,
     disclaimer: PERSISTENT_DISCLAIMER,
   });
 }

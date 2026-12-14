@@ -238,7 +238,13 @@ export async function getRestaurantDetail(req: Request, res: Response, next: Nex
       [id]
     );
 
-    let menuItems = foodRes.rows;
+    let menuItems = foodRes.rows.map((m: any) => ({
+      ...m,
+      ingredients: Array.isArray(m.ingredients) ? m.ingredients : [],
+      allergens: m.allergens === null || m.allergens === undefined ? null : m.allergens,
+      allergen_status: m.allergens === null || m.allergens === undefined ? 'unknown' : 'known',
+      approx_calories: m.approx_calories !== null && m.approx_calories !== undefined ? Number(m.approx_calories) : null,
+    }));
     if (tag) {
       const tQuery = (tag as string).toLowerCase();
       menuItems = menuItems.filter(

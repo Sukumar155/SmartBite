@@ -16,6 +16,7 @@ import {
   getWeeklyReport,
   getMonthlyReport,
   getFitnessFoodRecommendations,
+  getRestaurantFoodRecommendations,
   toggleFitnessFoodPreference,
   getDataSources,
   getNotificationsHandler,
@@ -57,6 +58,7 @@ router.get('/reports/monthly', authenticate, asyncHandler(getMonthlyReport));
 
 // Food Integration
 router.get('/food-recommendations', authenticate, asyncHandler(getFitnessFoodRecommendations));
+router.get('/restaurants/:restaurantId/recommendations', authenticate, asyncHandler(getRestaurantFoodRecommendations));
 router.put('/food-preference', authenticate, asyncHandler(toggleFitnessFoodPreference));
 
 // Data Source Readiness

@@ -37,6 +37,11 @@ export interface FoodItem {
   is_available: boolean;
   image_url?: string;
   preparation_time_minutes: number;
+  ingredients?: string[];
+  allergens?: string[] | null;
+  allergen_status?: 'unknown' | 'known';
+  approx_calories?: number | null;
+  recommendationReason?: string;
 }
 
 export interface Category {

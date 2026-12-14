@@ -178,6 +178,9 @@ CREATE TABLE IF NOT EXISTS food_items (
   image TEXT,
   preparation_time_minutes INTEGER DEFAULT 20 CHECK (preparation_time_minutes >= 0),
   prep_time_minutes INTEGER CHECK (prep_time_minutes IS NULL OR prep_time_minutes >= 0),
+  ingredients JSONB NOT NULL DEFAULT '[]'::jsonb,
+  allergens JSONB,
+  approx_calories INTEGER CHECK (approx_calories IS NULL OR approx_calories >= 0),
   deleted_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

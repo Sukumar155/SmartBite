@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { transaction } from './index.js';
 import { runMigrations } from './migrate.js';
 import { seedCityRestaurants } from './seedCities.js';
+import { inferSeedNutritionForFoodItem } from '../utils/foodNutrition.js';
 
 function isoDateDaysAgo(daysAgo: number): string {
   const d = new Date();
@@ -211,6 +212,34 @@ export async function seedDatabase() {
 
     // 5d. Multi-city Tamil Nadu restaurants, menus & city owner accounts (additive & idempotent)
     await seedCityRestaurants(client, passwordHash);
+
+    // 5e. Idempotent backfill of ingredients, allergens (keeping select items NULL -> unknown), and approx_calories
+    const foodRowsRes = await client.query<{
+      id: string;
+      name: string;
+      description: string | null;
+      is_veg: boolean;
+    }>(
+      `SELECT id, name, description, is_veg
+       FROM food_items
+       WHERE approx_calories IS NULL`
+    );
+    for (const row of foodRowsRes.rows) {
+      const info = inferSeedNutritionForFoodItem(row.id, row.name, row.description, row.is_veg);
+      await client.query(
+        `UPDATE food_items
+         SET ingredients = $1::jsonb,
+             allergens = $2::jsonb,
+             approx_calories = $3
+         WHERE id = $4 AND approx_calories IS NULL`,
+        [
+          JSON.stringify(info.ingredients),
+          info.allergens === null ? null : JSON.stringify(info.allergens),
+          info.approxCalories,
+          row.id,
+        ]
+      );
+    }
 
     // 6. Coupons
     await client.query(`

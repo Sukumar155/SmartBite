@@ -641,6 +641,21 @@ const MIGRATIONS: MigrationStep[] = [
       await client.query(`ALTER TABLE fitness_profiles ADD COLUMN IF NOT EXISTS activity_suggestions_enabled BOOLEAN NOT NULL DEFAULT true`);
     },
   },
+  {
+    version: '009_food_items_nutrition_allergens',
+    name: 'Add ingredients, nullable allergens (null = unknown), and approx_calories to food_items',
+    up: async (client) => {
+      await client.query(`ALTER TABLE food_items ADD COLUMN IF NOT EXISTS ingredients JSONB NOT NULL DEFAULT '[]'::jsonb`);
+      await client.query(`ALTER TABLE food_items ADD COLUMN IF NOT EXISTS allergens JSONB`);
+      await client.query(`ALTER TABLE food_items ADD COLUMN IF NOT EXISTS approx_calories INTEGER`);
+      await addConstraintIfMissing(
+        client,
+        'food_items',
+        'chk_food_items_approx_calories',
+        `CHECK (approx_calories IS NULL OR approx_calories >= 0)`
+      );
+    },
+  },
 ];
 
 export async function runMigrations() {
