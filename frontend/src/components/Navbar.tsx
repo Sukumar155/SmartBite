@@ -152,11 +152,11 @@ export const Navbar: React.FC = () => {
               <div className="flex items-center space-x-2 sm:space-x-3 whitespace-nowrap">
                 <Link
                   to="/fitness"
-                  className="flex items-center space-x-1.5 text-gray-700 hover:text-emerald-600 font-semibold text-sm px-2.5 py-1.5 rounded-lg hover:bg-emerald-50 transition"
+                  className="fitness-glow-btn flex items-center space-x-1.5 bg-gradient-to-r from-emerald-500 via-teal-500 to-lime-500 hover:from-emerald-400 hover:via-teal-400 hover:to-lime-400 text-white font-extrabold text-xs sm:text-sm px-3 sm:px-4 py-2 rounded-xl transition transform hover:-translate-y-0.5 border border-white/30"
                   title="Smart Fitness Monitor"
                 >
-                  <Activity className="w-4 h-4 text-emerald-500" />
-                  <span className="hidden sm:inline">Fitness</span>
+                  <Activity className="w-4 h-4 text-white drop-shadow" />
+                  <span>Fitness</span>
                 </Link>
 
                 <Link

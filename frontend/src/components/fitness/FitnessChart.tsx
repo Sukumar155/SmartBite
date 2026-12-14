@@ -27,16 +27,19 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
   );
 
   return (
-    <div className="bg-white rounded-3xl border border-gray-100 shadow-sm p-6 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+    <div className="bg-white/90 backdrop-blur-md rounded-3xl border border-white/80 shadow-md shadow-emerald-900/5 p-5 sm:p-6 space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
           <h3 className="text-lg font-black text-gray-900 tracking-tight">{title}</h3>
           {subtitle && <p className="text-xs text-gray-500">{subtitle}</p>}
         </div>
 
-        <div className="flex items-center space-x-3 text-xs text-gray-500">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-gray-600 font-semibold">
           <span className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-xs bg-orange-500"></span> Steps Logged
+            <span className="w-3 h-3 rounded-xs bg-gradient-to-t from-emerald-500 to-teal-400"></span> Goal Met
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded-xs bg-gradient-to-t from-orange-400 to-amber-300"></span> Logged
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-3 h-0.5 bg-gray-400 border-b border-dashed"></span> Target ({targetSteps.toLocaleString()})
@@ -45,16 +48,16 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
       </div>
 
       {/* Accessible visual bar chart */}
-      <div className="pt-6 pb-2" role="region" aria-label={title}>
-        <div className="h-44 flex items-end justify-between gap-2 border-b border-gray-200 relative pb-1">
+      <div className="pt-6 pb-2 overflow-x-auto" role="region" aria-label={title}>
+        <div className="min-w-[280px] h-44 flex items-end justify-between gap-1.5 sm:gap-2 border-b border-gray-200 relative pb-1">
           {/* Target reference line */}
           <div
-            className="absolute w-full border-b border-dashed border-gray-300 pointer-events-none z-10"
+            className="absolute w-full border-b border-dashed border-emerald-400/70 pointer-events-none z-10"
             style={{
               bottom: `${Math.min(100, Math.round((targetSteps / maxSteps) * 100))}%`,
             }}
           >
-            <span className="text-[10px] text-gray-400 font-semibold absolute right-0 -top-4 bg-white px-1">
+            <span className="text-[10px] text-emerald-700 font-bold absolute right-0 -top-4 bg-white/90 px-1.5 rounded">
               Target
             </span>
           </div>
@@ -62,7 +65,7 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
           {data.map((item, idx) => {
             const hasData = item.steps !== null && item.steps !== undefined;
             const heightPercent = hasData
-              ? Math.min(100, Math.max(4, Math.round(((item.steps || 0) / maxSteps) * 100)))
+              ? Math.min(100, Math.max(6, Math.round(((item.steps || 0) / maxSteps) * 100)))
               : 0;
             const isAboveTarget = (item.steps || 0) >= targetSteps;
 
@@ -78,22 +81,24 @@ export const FitnessChart: React.FC<FitnessChartProps> = ({
                 {/* Bar */}
                 {hasData ? (
                   <div
-                    className={`w-full max-w-[28px] rounded-t-lg transition-all duration-500 ${
-                      isAboveTarget ? 'bg-orange-500 hover:bg-orange-600' : 'bg-orange-300 hover:bg-orange-400'
+                    className={`w-full max-w-[30px] rounded-t-xl transition-all duration-500 shadow-xs ${
+                      isAboveTarget
+                        ? 'bg-gradient-to-t from-emerald-600 to-teal-400 hover:from-emerald-500 hover:to-teal-300'
+                        : 'bg-gradient-to-t from-orange-500 to-amber-300 hover:from-orange-400 hover:to-amber-200'
                     }`}
                     style={{ height: `${heightPercent}%` }}
                     aria-label={`${item.date}: ${item.steps} steps`}
                   ></div>
                 ) : (
                   <div
-                    className="w-full max-w-[28px] h-1.5 bg-gray-200 rounded-t-xs"
+                    className="w-full max-w-[30px] h-1.5 bg-gray-200 rounded-t-xs"
                     title="No entry recorded"
                     aria-label={`${item.date}: No entry recorded`}
                   ></div>
                 )}
 
                 {/* X-axis label */}
-                <span className="text-[10px] font-medium text-gray-400 mt-2 truncate w-full text-center">
+                <span className="text-[10px] font-semibold text-gray-500 mt-2 truncate w-full text-center">
                   {dayLabel}
                 </span>
               </div>

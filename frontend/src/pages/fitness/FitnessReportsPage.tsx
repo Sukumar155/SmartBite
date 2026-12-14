@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, Calendar, BarChart3, TrendingUp } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { api } from '../../api/client';
 import { WeeklyReport, MonthlyReport } from '../../types/fitness';
 import { FitnessDisclaimer } from '../../components/fitness/FitnessDisclaimer';
@@ -49,9 +49,9 @@ export const FitnessReportsPage: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50/50 flex flex-col items-center justify-center space-y-4">
-        <div className="w-12 h-12 border-4 border-orange-500 border-t-transparent rounded-full animate-spin"></div>
-        <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+      <div className="min-h-[60vh] flex flex-col items-center justify-center space-y-4">
+        <div className="w-12 h-12 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
+        <p className="text-xs font-bold text-gray-600 uppercase tracking-wider">
           Aggregating Fitness Trends...
         </p>
       </div>
@@ -77,8 +77,8 @@ export const FitnessReportsPage: React.FC = () => {
     })) || [];
 
   return (
-    <div className="min-h-screen bg-gray-50/50 py-8 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-5xl mx-auto space-y-8">
+    <div className="py-4 sm:py-6">
+      <div className="max-w-5xl mx-auto space-y-6 sm:space-y-8">
         {/* Navigation & Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center space-x-3">

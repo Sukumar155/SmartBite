@@ -123,7 +123,7 @@ export const FitnessProfilePage: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50/50 flex flex-col items-center justify-center space-y-4">
+      <div className="min-h-[60vh] flex flex-col items-center justify-center space-y-4">
         <div className="w-12 h-12 border-4 border-orange-500 border-t-transparent rounded-full animate-spin"></div>
         <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">
           Loading Profile...
@@ -133,7 +133,7 @@ export const FitnessProfilePage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50/50 py-8 px-4 sm:px-6 lg:px-8">
+    <div className="py-4 sm:py-6">
       <div className="max-w-4xl mx-auto space-y-8">
         {/* Navigation Header */}
         <div className="flex items-center space-x-3">

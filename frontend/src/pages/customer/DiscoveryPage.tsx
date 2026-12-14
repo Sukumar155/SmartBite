@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Restaurant } from '../../types';
 import { api } from '../../api/client';
 import { useAddresses, getEffectiveCoordinates } from '../../context/AddressContext';
-import { Search, Star, Clock, MapPin, Sparkles, Filter, Leaf } from 'lucide-react';
+import { Search, Star, Clock, MapPin, Sparkles, Filter, Activity, ArrowRight } from 'lucide-react';
 import { FitnessFoodSection } from '../../components/fitness/FitnessFoodSection';
 
 export const DiscoveryPage: React.FC = () => {
@@ -85,6 +85,31 @@ export const DiscoveryPage: React.FC = () => {
 
         {/* Decorative Background Blob */}
         <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-white/10 rounded-l-full transform translate-x-12 hidden lg:block" />
+      </div>
+
+      {/* Smart Fitness Monitor Hero Callout Banner */}
+      <div className="rounded-3xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 p-6 sm:p-7 text-white shadow-lg shadow-emerald-600/20 border border-emerald-400/30 flex flex-col md:flex-row md:items-center justify-between gap-5">
+        <div className="space-y-2 max-w-2xl">
+          <div className="inline-flex items-center space-x-2 bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider">
+            <Activity className="w-3.5 h-3.5 text-lime-200" />
+            <span>Smart Fitness Monitor</span>
+          </div>
+          <h2 className="text-xl sm:text-2xl font-black tracking-tight">
+            Pair Delicious Meals with Everyday Wellness
+          </h2>
+          <p className="text-xs sm:text-sm text-emerald-50 font-medium leading-relaxed">
+            Set gentle daily step goals, track hydration and sleep, get allergy-aware dish matches, and follow interactive wellness check-ins at your own pace.
+          </p>
+        </div>
+
+        <Link
+          to="/fitness"
+          className="inline-flex items-center justify-center space-x-2 bg-white hover:bg-emerald-50 text-emerald-700 font-extrabold text-xs sm:text-sm px-5 py-3 rounded-2xl shadow-md transition flex-shrink-0"
+        >
+          <Activity className="w-4 h-4 text-emerald-600" />
+          <span>Open Smart Fitness</span>
+          <ArrowRight className="w-4 h-4" />
+        </Link>
       </div>
 
       {/* Goal-aligned Fitness Food Recommendations (conditionally shown for customers) */}

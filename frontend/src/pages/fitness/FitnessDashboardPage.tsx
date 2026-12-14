@@ -6,12 +6,10 @@ import {
   Clock,
   Droplets,
   Moon,
-  Dumbbell,
   Plus,
   BarChart3,
   UserCheck,
   Bell,
-  RefreshCw,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -139,9 +137,9 @@ export const FitnessDashboardPage: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50/50 flex flex-col items-center justify-center space-y-4">
-        <div className="w-12 h-12 border-4 border-orange-500 border-t-transparent rounded-full animate-spin"></div>
-        <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+      <div className="min-h-[60vh] flex flex-col items-center justify-center space-y-4">
+        <div className="w-12 h-12 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
+        <p className="text-xs font-bold text-gray-600 uppercase tracking-wider">
           Syncing Fitness Data...
         </p>
       </div>
@@ -168,30 +166,30 @@ export const FitnessDashboardPage: React.FC = () => {
   const targetSteps = briefing?.stepGoal?.targetSteps || profile?.averageDailySteps || 6000;
 
   return (
-    <div className="min-h-screen bg-gray-50/50 py-8 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-6xl mx-auto space-y-8">
+    <div className="py-4 sm:py-6">
+      <div className="max-w-6xl mx-auto space-y-6 sm:space-y-8">
         {/* Top Header & Actions */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-white/80 backdrop-blur-md rounded-3xl border border-white/80 p-5 sm:p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="flex items-center space-x-2">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
+              <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
                 Daily Wellness Assistant
               </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight mt-0.5">
               Fitness & Activity Dashboard
             </h1>
-            <p className="text-xs sm:text-sm text-gray-500">
+            <p className="text-xs sm:text-sm text-gray-600 font-medium">
               Personalized for {profile?.name} • {todayStr}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Notifications Toggle */}
             <button
               onClick={() => setShowNotifications(!showNotifications)}
-              className="relative p-2.5 rounded-2xl bg-white border border-gray-200 hover:border-gray-300 text-gray-600 shadow-2xs transition"
+              className="relative p-2.5 rounded-2xl bg-white border border-gray-200 hover:border-emerald-300 text-gray-600 shadow-xs transition"
               title="Notifications"
             >
               <Bell className="w-5 h-5" />
@@ -205,7 +203,7 @@ export const FitnessDashboardPage: React.FC = () => {
             {/* Reports Link */}
             <Link
               to="/fitness/reports"
-              className="px-4 py-2.5 rounded-2xl bg-white border border-gray-200 hover:border-gray-300 text-xs font-bold text-gray-700 shadow-2xs transition flex items-center gap-1.5"
+              className="px-3.5 py-2.5 rounded-2xl bg-white border border-gray-200 hover:border-emerald-300 text-xs font-bold text-gray-700 shadow-xs transition flex items-center gap-1.5"
             >
               <BarChart3 className="w-4 h-4 text-orange-500" /> Reports
             </Link>
@@ -213,7 +211,7 @@ export const FitnessDashboardPage: React.FC = () => {
             {/* Profile Link */}
             <Link
               to="/fitness/profile"
-              className="px-4 py-2.5 rounded-2xl bg-white border border-gray-200 hover:border-gray-300 text-xs font-bold text-gray-700 shadow-2xs transition flex items-center gap-1.5"
+              className="px-3.5 py-2.5 rounded-2xl bg-white border border-gray-200 hover:border-emerald-300 text-xs font-bold text-gray-700 shadow-xs transition flex items-center gap-1.5"
             >
               <UserCheck className="w-4 h-4 text-indigo-500" /> Profile
             </Link>
@@ -221,7 +219,7 @@ export const FitnessDashboardPage: React.FC = () => {
             {/* Quick Log Button */}
             <button
               onClick={() => setIsActivityModalOpen(true)}
-              className="px-5 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold rounded-2xl shadow-sm shadow-orange-500/20 transition flex items-center gap-1.5"
+              className="px-4 sm:px-5 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs font-extrabold rounded-2xl shadow-md shadow-orange-500/20 transition flex items-center gap-1.5"
             >
               <Plus className="w-4 h-4" />
               {todayActivity?.steps ? 'Update Activity' : 'Log Today\'s Activity'}
@@ -246,18 +244,22 @@ export const FitnessDashboardPage: React.FC = () => {
         <StepProgress
           currentSteps={todayActivity?.steps}
           targetSteps={targetSteps}
+          activeMinutes={todayActivity?.activeMinutes}
+          targetActiveMinutes={30}
+          waterIntake={todayActivity?.waterIntake}
+          targetWaterIntake={profile?.waterIntake || 2.5}
           isProvisional={briefing?.stepGoal?.provisional}
           onLogSteps={() => setIsActivityModalOpen(true)}
         />
 
         {/* Daily Metric Cards Grid (Distinct missing, manual, confirmed zero) */}
         <div>
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-gray-400">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-3">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-gray-600">
               Today's Key Health & Movement Indicators
             </h3>
-            <span className="text-[11px] text-gray-400 font-medium">
-              Source: Manual Entry (Device integration planned)
+            <span className="text-[11px] text-gray-500 font-medium">
+              Source: Manual Entry & Device Readiness
             </span>
           </div>
 
@@ -269,6 +271,7 @@ export const FitnessDashboardPage: React.FC = () => {
               icon={Footprints}
               iconColor="text-orange-600"
               iconBg="bg-orange-100"
+              gradientClass="from-white via-orange-50/40 to-amber-50/40"
               target={targetSteps}
               isMissing={todayActivity?.steps === null || todayActivity?.steps === undefined}
               onLogClick={() => setIsActivityModalOpen(true)}
@@ -281,6 +284,7 @@ export const FitnessDashboardPage: React.FC = () => {
               icon={Flame}
               iconColor="text-rose-600"
               iconBg="bg-rose-100"
+              gradientClass="from-white via-rose-50/40 to-orange-50/30"
               isMissing={
                 todayActivity?.caloriesBurned === null || todayActivity?.caloriesBurned === undefined
               }
@@ -294,6 +298,7 @@ export const FitnessDashboardPage: React.FC = () => {
               icon={Clock}
               iconColor="text-emerald-600"
               iconBg="bg-emerald-100"
+              gradientClass="from-white via-emerald-50/50 to-teal-50/40"
               target={30}
               isMissing={
                 todayActivity?.activeMinutes === null || todayActivity?.activeMinutes === undefined
@@ -308,6 +313,7 @@ export const FitnessDashboardPage: React.FC = () => {
               icon={Footprints}
               iconColor="text-indigo-600"
               iconBg="bg-indigo-100"
+              gradientClass="from-white via-indigo-50/40 to-sky-50/30"
               isMissing={
                 todayActivity?.distance === null || todayActivity?.distance === undefined
               }
@@ -321,6 +327,7 @@ export const FitnessDashboardPage: React.FC = () => {
               icon={Droplets}
               iconColor="text-blue-600"
               iconBg="bg-blue-100"
+              gradientClass="from-white via-sky-50/50 to-cyan-50/40"
               target={profile?.waterIntake || 2.5}
               isMissing={
                 todayActivity?.waterIntake === null || todayActivity?.waterIntake === undefined
@@ -333,8 +340,9 @@ export const FitnessDashboardPage: React.FC = () => {
               value={todayActivity?.sleepHours}
               unit="hrs"
               icon={Moon}
-              iconColor="text-slate-600"
-              iconBg="bg-slate-100"
+              iconColor="text-violet-600"
+              iconBg="bg-violet-100"
+              gradientClass="from-white via-violet-50/40 to-slate-50/40"
               target={profile?.sleepDuration || 7.5}
               isMissing={
                 todayActivity?.sleepHours === null || todayActivity?.sleepHours === undefined

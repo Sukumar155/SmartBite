@@ -38,3 +38,60 @@
 .animate-slideUp {
   animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+@keyframes fitnessAuraDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(24px, -18px, 0) scale(1.08);
+  }
+}
+
+@keyframes fitnessAuraDriftAlt {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1.04);
+  }
+  50% {
+    transform: translate3d(-26px, 20px, 0) scale(0.95);
+  }
+}
+
+@keyframes fitnessGlowPulse {
+  0%,
+  100% {
+    box-shadow: 0 4px 16px rgba(16, 185, 129, 0.38), 0 0 0 0 rgba(20, 184, 166, 0.35);
+  }
+  50% {
+    box-shadow: 0 6px 24px rgba(16, 185, 129, 0.58), 0 0 0 5px rgba(20, 184, 166, 0);
+  }
+}
+
+.fitness-aura-orb {
+  animation: fitnessAuraDrift 16s ease-in-out infinite;
+  will-change: transform;
+}
+
+.fitness-aura-orb-alt {
+  animation: fitnessAuraDriftAlt 20s ease-in-out infinite;
+  will-change: transform;
+}
+
+.fitness-glow-btn {
+  animation: fitnessGlowPulse 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fadeIn,
+  .animate-slideUp,
+  .fitness-aura-orb,
+  .fitness-aura-orb-alt,
+  .fitness-glow-btn,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+    transition: none !important;
+  }
+}
