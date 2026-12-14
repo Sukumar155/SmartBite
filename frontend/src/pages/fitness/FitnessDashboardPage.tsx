@@ -10,6 +10,7 @@ import {
   BarChart3,
   UserCheck,
   Bell,
+  UtensilsCrossed,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -35,6 +36,13 @@ export const FitnessDashboardPage: React.FC = () => {
   const [briefing, setBriefing] = useState<DailyRecommendationBriefing | null>(null);
   const [notifications, setNotifications] = useState<FitnessNotificationItem[]>([]);
   const [targetHistory, setTargetHistory] = useState<any[]>([]);
+  const [mealIntakeSummary, setMealIntakeSummary] = useState<{
+    logs: any[];
+    pendingDeliveredOrders: any[];
+    activityIdeasHidden: boolean;
+    activityBannerText: string | null;
+    activityIdeas: any[];
+  } | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +103,22 @@ export const FitnessDashboardPage: React.FC = () => {
         }>('/fitness/notifications');
         setNotifications(notifRes.notifications || []);
       } catch (e) {
+        // non-blocking
+      }
+
+      // 6. Fetch Meal Intake Logs & Delivered Orders Check-In Status
+      try {
+        const mealRes: any = await api.get('/fitness/meal-intake');
+        if (mealRes.success) {
+          setMealIntakeSummary({
+            logs: mealRes.logs || [],
+            pendingDeliveredOrders: mealRes.pendingDeliveredOrders || [],
+            activityIdeasHidden: Boolean(mealRes.activityIdeasHidden),
+            activityBannerText: mealRes.activityBannerText || null,
+            activityIdeas: mealRes.activityIdeas || [],
+          });
+        }
+      } catch {
         // non-blocking
       }
     } catch (err: any) {
@@ -406,6 +430,59 @@ export const FitnessDashboardPage: React.FC = () => {
             />
           )}
         </div>
+
+        {/* Post-Delivery Meal Intake & Friendly Activity Check-In Summary */}
+        {mealIntakeSummary &&
+          (mealIntakeSummary.logs.length > 0 || mealIntakeSummary.pendingDeliveredOrders.length > 0) && (
+            <div className="bg-white/95 rounded-3xl border border-orange-200/70 shadow-sm p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-black text-gray-900 uppercase tracking-wider flex items-center gap-2">
+                  <UtensilsCrossed className="w-4 h-4 text-orange-500" /> Post-Delivery Meal Check-Ins
+                </h3>
+                <span className="text-xs font-bold text-gray-500">
+                  Logged meals & optional friendly movement ideas
+                </span>
+              </div>
+
+              {mealIntakeSummary.pendingDeliveredOrders.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-orange-50/70 border border-orange-200 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-orange-900">
+                    You have {mealIntakeSummary.pendingDeliveredOrders.length} delivered order(s) ready for a quick meal portion check-in!
+                  </span>
+                  <Link
+                    to={`/orders/${mealIntakeSummary.pendingDeliveredOrders[0].id}`}
+                    className="px-3.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold transition"
+                  >
+                    Log Delivered Meal
+                  </Link>
+                </div>
+              )}
+
+              {mealIntakeSummary.logs.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {mealIntakeSummary.logs.slice(0, 4).map((log) => (
+                    <Link
+                      key={log.id}
+                      to={log.orderId ? `/orders/${log.orderId}` : '/orders'}
+                      className="p-3.5 rounded-2xl border border-gray-100 bg-gray-50/70 hover:bg-orange-50/40 transition flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="text-xs font-bold text-gray-900">
+                          {log.restaurantName || 'Delivered Meal'}
+                        </div>
+                        <div className="text-[11px] text-gray-500">
+                          {String(log.loggedDate).slice(0, 10)} · {log.orderNumber || ''}
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-black">
+                        ~{log.totalEstimatedCalories} kcal
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
         {/* Food Recommendations Callout */}
         {briefing?.foodContext?.suggestionsEnabled && (

@@ -84,3 +84,16 @@ export const notificationPreferencesSchema = z.object({
 export const foodPreferenceSchema = z.object({
   enabled: z.boolean(),
 });
+
+export const mealIntakeSchema = z.object({
+  orderId: z.string().min(1, 'Order ID is required'),
+  items: z
+    .array(
+      z.object({
+        foodItemId: z.string().min(1),
+        portionFraction: z.number().min(0).max(5),
+      })
+    )
+    .min(1, 'Select portion info for at least one item'),
+  notes: z.string().max(400).optional().nullable(),
+});

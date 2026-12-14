@@ -14,6 +14,9 @@ import {
   HelpCircle,
   XCircle,
   MessageSquare,
+  Flame,
+  HeartHandshake,
+  Footprints,
 } from 'lucide-react';
 
 const ORDER_STEPS: { status: OrderStatus; label: string; desc: string }[] = [
@@ -37,6 +40,13 @@ export const OrderTrackingPage: React.FC = () => {
   const [riderReview, setRiderReview] = useState<string>('');
   const [submittingReview, setSubmittingReview] = useState<boolean>(false);
   const [reviewSubmitted, setReviewSubmitted] = useState<boolean>(false);
+  const [portions, setPortions] = useState<Record<string, number>>({});
+  const [mealLog, setMealLog] = useState<any>(null);
+  const [activityIdeas, setActivityIdeas] = useState<any[]>([]);
+  const [activityIdeasHidden, setActivityIdeasHidden] = useState<boolean>(true);
+  const [activityBannerText, setActivityBannerText] = useState<string | null>(null);
+  const [savingMealLog, setSavingMealLog] = useState<boolean>(false);
+  const [mealLogMessage, setMealLogMessage] = useState<string | null>(null);
   const navigate = useNavigate();
 
   const fetchOrder = async () => {
@@ -58,6 +68,69 @@ export const OrderTrackingPage: React.FC = () => {
     const interval = setInterval(fetchOrder, 4000);
     return () => clearInterval(interval);
   }, [id]);
+
+  useEffect(() => {
+    if (!order || order.status !== 'DELIVERED') return;
+    // Initialize default portions (1x) once items arrive
+    setPortions((prev) => {
+      const next = { ...prev };
+      for (const it of order.items || []) {
+        if (next[it.food_item_id] === undefined) {
+          next[it.food_item_id] = 1;
+        }
+      }
+      return next;
+    });
+
+    const loadMealLog = async () => {
+      try {
+        const res: any = await api.get(`/fitness/meal-intake/order/${order.id}`);
+        if (res.success) {
+          setMealLog(res.mealLog);
+          setActivityIdeas(res.activityIdeas || []);
+          setActivityIdeasHidden(Boolean(res.activityIdeasHidden));
+          setActivityBannerText(res.activityBannerText || null);
+          if (res.mealLog?.items) {
+            const restored: Record<string, number> = {};
+            for (const item of res.mealLog.items) {
+              restored[item.foodItemId] = item.portionFraction;
+            }
+            setPortions(restored);
+          }
+        }
+      } catch {
+        // Ignore if user has no fitness permissions/profile
+      }
+    };
+    loadMealLog();
+  }, [order?.id, order?.status]);
+
+  const handleSaveMealCheckin = async () => {
+    if (!order?.items?.length) return;
+    setSavingMealLog(true);
+    setMealLogMessage(null);
+    try {
+      const payloadItems = order.items.map((it) => ({
+        foodItemId: it.food_item_id,
+        portionFraction: portions[it.food_item_id] ?? 1,
+      }));
+      const res: any = await api.post('/fitness/meal-intake', {
+        orderId: order.id,
+        items: payloadItems,
+      });
+      if (res.success) {
+        setMealLog(res.mealLog);
+        setActivityIdeas(res.activityIdeas || []);
+        setActivityIdeasHidden(Boolean(res.activityIdeasHidden));
+        setActivityBannerText(res.activityBannerText || null);
+        setMealLogMessage('Saved estimated meal intake!');
+      }
+    } catch (err: any) {
+      setMealLogMessage(err.message || 'Could not save meal check-in.');
+    } finally {
+      setSavingMealLog(false);
+    }
+  };
 
   const handleCancelOrder = async () => {
     const reason = prompt('Please provide reason for cancellation:');
@@ -221,6 +294,126 @@ export const OrderTrackingPage: React.FC = () => {
             <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
             <span>{order.review ? 'Update Feedback' : 'Rate Order'}</span>
           </button>
+        </div>
+      )}
+
+      {/* Post-Delivery Calorie Check-In & Optional Activity Ideas */}
+      {isDelivered && order.items && order.items.length > 0 && (
+        <div className="bg-white rounded-3xl p-6 border border-orange-200/80 shadow-sm space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
+            <div>
+              <h3 className="text-base font-black text-gray-900 flex items-center gap-2">
+                <Flame className="w-5 h-5 text-orange-500" />
+                Meal Check-In & Estimated Calories
+              </h3>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Tell us what you enjoyed and roughly how much — helpful wellness estimates, never a strict count.
+              </p>
+            </div>
+            {mealLog && (
+              <div className="px-3.5 py-1.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-black text-amber-900">
+                Estimated intake: ~{mealLog.totalEstimatedCalories} kcal
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-3">
+            {order.items.map((it) => {
+              const selected = portions[it.food_item_id] ?? 1;
+              return (
+                <div
+                  key={it.id}
+                  className="p-3.5 rounded-2xl bg-gray-50/80 border border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="text-xs sm:text-sm font-bold text-gray-900">
+                      {it.item_name_snapshot}{' '}
+                      <span className="text-gray-400 font-semibold">× {it.quantity}</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: 'Saved (0x)', value: 0 },
+                      { label: 'Half (0.5x)', value: 0.5 },
+                      { label: 'Full (1x)', value: 1 },
+                      { label: 'Extra (1.5x)', value: 1.5 },
+                    ].map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() =>
+                          setPortions((prev) => ({ ...prev, [it.food_item_id]: opt.value }))
+                        }
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                          selected === opt.value
+                            ? 'bg-orange-500 text-white border-orange-500 shadow-xs'
+                            : 'bg-white text-gray-700 border-gray-200 hover:bg-orange-50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-emerald-700 font-semibold">{mealLogMessage || ''}</span>
+            <button
+              type="button"
+              onClick={handleSaveMealCheckin}
+              disabled={savingMealLog}
+              className="px-5 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold rounded-xl shadow-xs transition disabled:opacity-50"
+            >
+              {savingMealLog
+                ? 'Calculating...'
+                : mealLog
+                ? 'Update Meal Estimate'
+                : 'Calculate & Save Calories'}
+            </button>
+          </div>
+
+          {/* Optional Friendly Moderate Activity Ideas (never shown to under-18, underweight, or opted-out users) */}
+          {mealLog && !activityIdeasHidden && activityIdeas.length > 0 && (
+            <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-indigo-50/80 via-white to-emerald-50/60 border border-indigo-200/70 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-black text-indigo-950 flex items-center gap-2">
+                  <HeartHandshake className="w-4 h-4 text-indigo-600" />
+                  Friendly Movement Ideas (Optional)
+                </h4>
+                <Link
+                  to="/fitness/profile"
+                  className="text-[11px] font-bold text-indigo-700 hover:underline"
+                >
+                  Turn off ideas in settings
+                </Link>
+              </div>
+              {activityBannerText && (
+                <p className="text-xs text-gray-600 leading-relaxed">{activityBannerText}</p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {activityIdeas.map((idea) => (
+                  <div
+                    key={idea.id}
+                    className="p-3.5 rounded-2xl bg-white border border-indigo-100 shadow-2xs space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-extrabold text-gray-900 flex items-center gap-1">
+                        <Footprints className="w-3.5 h-3.5 text-indigo-500" />
+                        {idea.title}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-bold text-indigo-700">
+                      {idea.durationMinutes} min cap · ~{idea.estimatedCaloriesBurned} kcal
+                    </div>
+                    <p className="text-[11px] text-gray-500 leading-relaxed">{idea.description}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

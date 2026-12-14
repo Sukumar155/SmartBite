@@ -7,6 +7,7 @@ import {
   workoutHistorySchema,
   notificationPreferencesSchema,
   foodPreferenceSchema,
+  mealIntakeSchema,
 } from './fitnessValidators.js';
 import {
   calculatePersonalizedStepGoal,
@@ -25,6 +26,7 @@ import {
   matchesDietaryPreference,
   normalizeJsonArray,
 } from '../../utils/foodNutrition.js';
+import { buildFriendlyActivityIdeas } from '../../utils/mealActivityHelper.js';
 
 // =========================================================================
 // 1. Fitness Profile
@@ -1152,5 +1154,211 @@ export async function markNotificationReadHandler(req: Request, res: Response) {
   res.json({
     success: true,
     updated,
+  });
+}
+
+// =========================================================================
+// 10. Post-Delivery Meal Intake & Friendly Activity Ideas
+// =========================================================================
+async function loadActivityIdeasForUser(userId: string) {
+  const profRes = await query<any>(
+    `SELECT age, weight, height, activity_suggestions_enabled,
+            preferred_activities, health_limitations, limitations_text
+     FROM fitness_profiles
+     WHERE user_id = $1`,
+    [userId]
+  );
+
+  if (profRes.rows.length === 0) {
+    return buildFriendlyActivityIdeas(null);
+  }
+  const p = profRes.rows[0];
+  return buildFriendlyActivityIdeas({
+    age: Number(p.age),
+    weight: Number(p.weight),
+    height: Number(p.height),
+    activitySuggestionsEnabled: p.activity_suggestions_enabled !== false,
+    preferredActivities: normalizeChipArray(p.preferred_activities),
+    healthLimitations: normalizeChipArray(p.health_limitations),
+    limitationsText: p.limitations_text,
+  });
+}
+
+export async function logMealIntakeHandler(req: Request, res: Response) {
+  const userId = req.user!.id;
+  const parse = mealIntakeSchema.safeParse(req.body);
+  if (!parse.success) {
+    return res.status(400).json({ success: false, message: 'Invalid meal intake input', errors: parse.error.errors });
+  }
+
+  const { orderId, items, notes } = parse.data;
+
+  const orderRes = await query<any>(
+    `SELECT id, customer_id, status FROM orders WHERE id = $1`,
+    [orderId]
+  );
+  if (orderRes.rows.length === 0) {
+    return res.status(404).json({ success: false, message: 'Order not found' });
+  }
+  const order = orderRes.rows[0];
+  if (order.customer_id !== userId) {
+    return res.status(403).json({ success: false, message: 'Not authorized to log this order' });
+  }
+  if (order.status !== 'DELIVERED') {
+    return res.status(400).json({ success: false, message: 'Meal intake can only be logged after delivery' });
+  }
+
+  const orderItemsRes = await query<any>(
+    `SELECT oi.food_item_id, oi.item_name_snapshot, oi.quantity, fi.approx_calories
+     FROM order_items oi
+     LEFT JOIN food_items fi ON fi.id = oi.food_item_id
+     WHERE oi.order_id = $1`,
+    [orderId]
+  );
+
+  const fractionByFoodId = new Map<string, number>();
+  for (const it of items) {
+    fractionByFoodId.set(it.foodItemId, it.portionFraction);
+  }
+
+  const loggedItems = orderItemsRes.rows.map((row: any) => {
+    const portionFraction = fractionByFoodId.has(row.food_item_id)
+      ? fractionByFoodId.get(row.food_item_id)!
+      : 1;
+    const baseCalories = row.approx_calories !== null && row.approx_calories !== undefined
+      ? Number(row.approx_calories)
+      : 380;
+    const estimatedCalories = Math.round(baseCalories * Number(row.quantity || 1) * portionFraction);
+
+    return {
+      foodItemId: row.food_item_id,
+      name: row.item_name_snapshot,
+      orderedQuantity: Number(row.quantity || 1),
+      portionFraction,
+      baseCaloriesPerServing: baseCalories,
+      estimatedCalories,
+    };
+  });
+
+  const totalEstimatedCalories = loggedItems.reduce((sum: number, x: any) => sum + x.estimatedCalories, 0);
+  const logId = `meal-${uuidv4().slice(0, 8)}`;
+
+  const savedRes = await query<any>(
+    `INSERT INTO meal_intake_logs (
+       id, user_id, order_id, logged_date, items_json, total_estimated_calories, notes, created_at, updated_at
+     ) VALUES ($1, $2, $3, CURRENT_DATE, $4::jsonb, $5, $6, NOW(), NOW())
+     ON CONFLICT (user_id, order_id) DO UPDATE SET
+       items_json = EXCLUDED.items_json,
+       total_estimated_calories = EXCLUDED.total_estimated_calories,
+       notes = EXCLUDED.notes,
+       updated_at = NOW()
+     RETURNING id, order_id, logged_date, items_json, total_estimated_calories, notes, created_at, updated_at`,
+    [logId, userId, orderId, JSON.stringify(loggedItems), totalEstimatedCalories, notes || null]
+  );
+
+  const activityGuidance = await loadActivityIdeasForUser(userId);
+
+  return res.status(200).json({
+    success: true,
+    mealLog: {
+      id: savedRes.rows[0].id,
+      orderId: savedRes.rows[0].order_id,
+      loggedDate: savedRes.rows[0].logged_date,
+      items: savedRes.rows[0].items_json,
+      totalEstimatedCalories: Number(savedRes.rows[0].total_estimated_calories),
+      notes: savedRes.rows[0].notes,
+    },
+    activityIdeasHidden: activityGuidance.hidden,
+    activityBannerText: activityGuidance.bannerText,
+    activityIdeas: activityGuidance.ideas,
+    disclaimer: PERSISTENT_DISCLAIMER,
+  });
+}
+
+export async function getMealIntakeForOrderHandler(req: Request, res: Response) {
+  const userId = req.user!.id;
+  const { orderId } = req.params;
+
+  const orderRes = await query<any>('SELECT id, customer_id, status FROM orders WHERE id = $1', [orderId]);
+  if (orderRes.rows.length === 0) {
+    return res.status(404).json({ success: false, message: 'Order not found' });
+  }
+  if (orderRes.rows[0].customer_id !== userId) {
+    return res.status(403).json({ success: false, message: 'Forbidden' });
+  }
+
+  const logRes = await query<any>(
+    `SELECT id, order_id, logged_date, items_json, total_estimated_calories, notes, updated_at
+     FROM meal_intake_logs
+     WHERE user_id = $1 AND order_id = $2`,
+    [userId, orderId]
+  );
+
+  const activityGuidance = await loadActivityIdeasForUser(userId);
+
+  return res.json({
+    success: true,
+    mealLog: logRes.rows[0]
+      ? {
+          id: logRes.rows[0].id,
+          orderId: logRes.rows[0].order_id,
+          loggedDate: logRes.rows[0].logged_date,
+          items: logRes.rows[0].items_json,
+          totalEstimatedCalories: Number(logRes.rows[0].total_estimated_calories),
+          notes: logRes.rows[0].notes,
+        }
+      : null,
+    activityIdeasHidden: activityGuidance.hidden,
+    activityBannerText: activityGuidance.bannerText,
+    activityIdeas: activityGuidance.ideas,
+    disclaimer: PERSISTENT_DISCLAIMER,
+  });
+}
+
+export async function getMealIntakeLogsHandler(req: Request, res: Response) {
+  const userId = req.user!.id;
+
+  const logsRes = await query<any>(
+    `SELECT ml.id, ml.order_id, ml.logged_date, ml.items_json, ml.total_estimated_calories, ml.notes,
+            o.order_number, r.name AS restaurant_name
+     FROM meal_intake_logs ml
+     LEFT JOIN orders o ON o.id = ml.order_id
+     LEFT JOIN restaurants r ON r.id = o.restaurant_id
+     WHERE ml.user_id = $1
+     ORDER BY ml.logged_date DESC, ml.updated_at DESC
+     LIMIT 10`,
+    [userId]
+  );
+
+  const pendingDeliveredRes = await query<any>(
+    `SELECT o.id, o.order_number, r.name AS restaurant_name, o.updated_at
+     FROM orders o
+     LEFT JOIN restaurants r ON r.id = o.restaurant_id
+     LEFT JOIN meal_intake_logs ml ON ml.order_id = o.id AND ml.user_id = o.customer_id
+     WHERE o.customer_id = $1 AND o.status = 'DELIVERED' AND ml.id IS NULL
+     ORDER BY o.updated_at DESC
+     LIMIT 3`,
+    [userId]
+  );
+
+  const activityGuidance = await loadActivityIdeasForUser(userId);
+
+  return res.json({
+    success: true,
+    logs: logsRes.rows.map((r: any) => ({
+      id: r.id,
+      orderId: r.order_id,
+      orderNumber: r.order_number,
+      restaurantName: r.restaurant_name,
+      loggedDate: r.logged_date,
+      items: r.items_json,
+      totalEstimatedCalories: Number(r.total_estimated_calories),
+      notes: r.notes,
+    })),
+    pendingDeliveredOrders: pendingDeliveredRes.rows,
+    activityIdeasHidden: activityGuidance.hidden,
+    activityBannerText: activityGuidance.bannerText,
+    activityIdeas: activityGuidance.ideas,
+    disclaimer: PERSISTENT_DISCLAIMER,
   });
 }

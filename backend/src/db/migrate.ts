@@ -656,6 +656,27 @@ const MIGRATIONS: MigrationStep[] = [
       );
     },
   },
+  {
+    version: '010_meal_intake_logs',
+    name: 'Create meal_intake_logs table for post-delivery calorie check-ins',
+    up: async (client) => {
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS meal_intake_logs (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          order_id TEXT REFERENCES orders(id) ON DELETE RESTRICT,
+          logged_date DATE NOT NULL DEFAULT CURRENT_DATE,
+          items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          total_estimated_calories INTEGER NOT NULL CHECK (total_estimated_calories >= 0 AND total_estimated_calories <= 15000),
+          notes TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          CONSTRAINT uq_meal_intake_user_order UNIQUE (user_id, order_id)
+        )
+      `);
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_meal_intake_user_date ON meal_intake_logs(user_id, logged_date DESC)`);
+    },
+  },
 ];
 
 export async function runMigrations() {

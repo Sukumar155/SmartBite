@@ -18,6 +18,9 @@ import {
   getFitnessFoodRecommendations,
   getRestaurantFoodRecommendations,
   toggleFitnessFoodPreference,
+  logMealIntakeHandler,
+  getMealIntakeLogsHandler,
+  getMealIntakeForOrderHandler,
   getDataSources,
   getNotificationsHandler,
   markNotificationReadHandler,
@@ -56,10 +59,13 @@ router.get('/step-target', authenticate, asyncHandler(getStepTargetDetail));
 router.get('/reports/weekly', authenticate, asyncHandler(getWeeklyReport));
 router.get('/reports/monthly', authenticate, asyncHandler(getMonthlyReport));
 
-// Food Integration
+// Food Integration & Post-Delivery Calorie Check-In
 router.get('/food-recommendations', authenticate, asyncHandler(getFitnessFoodRecommendations));
 router.get('/restaurants/:restaurantId/recommendations', authenticate, asyncHandler(getRestaurantFoodRecommendations));
 router.put('/food-preference', authenticate, asyncHandler(toggleFitnessFoodPreference));
+router.post('/meal-intake', authenticate, asyncHandler(logMealIntakeHandler));
+router.get('/meal-intake', authenticate, asyncHandler(getMealIntakeLogsHandler));
+router.get('/meal-intake/order/:orderId', authenticate, asyncHandler(getMealIntakeForOrderHandler));
 
 // Data Source Readiness
 router.get('/data-sources', authenticate, asyncHandler(getDataSources));

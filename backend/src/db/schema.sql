@@ -689,6 +689,19 @@ CREATE TABLE IF NOT EXISTS fitness_notifications (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS meal_intake_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  order_id TEXT REFERENCES orders(id) ON DELETE RESTRICT,
+  logged_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  total_estimated_calories INTEGER NOT NULL CHECK (total_estimated_calories >= 0 AND total_estimated_calories <= 15000),
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_meal_intake_user_order UNIQUE (user_id, order_id)
+);
+
 -- =========================================================================
 -- 6. INDEXES & VIEWS
 -- =========================================================================
@@ -782,6 +795,7 @@ CREATE INDEX IF NOT EXISTS idx_fitness_target_history_user ON fitness_target_his
 CREATE INDEX IF NOT EXISTS idx_fitness_target_history_user_date ON fitness_target_history(user_id, effective_date);
 CREATE INDEX IF NOT EXISTS idx_fitness_notifications_user ON fitness_notifications(user_id, is_read);
 CREATE INDEX IF NOT EXISTS idx_fitness_notifications_user_date ON fitness_notifications(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_meal_intake_user_date ON meal_intake_logs(user_id, logged_date DESC);
 
 -- Orderability documentation view (enforced in application queries, not triggers)
 CREATE OR REPLACE VIEW orderable_restaurants AS
